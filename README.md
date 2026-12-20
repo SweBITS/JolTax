@@ -14,15 +14,11 @@
 JolTax is a tool for working with large taxonomies like NCBI or GTDB. It stores the entire tree in contiguous NumPy arrays, enabling fast (like a *jolt*) traversals, clade queries, and mass annotation of datasets using Polars.
 
 ## Key Features
-- **Search:** Exact and approximate matching to find TaxIDs from strings.
-- **Clade Queries:** Instantly identify all descendants of a TaxID.
+- **Clade Queries:** Instantly identify all descendants of a TaxID in DFS pre-order.
 - **Annotate:** Instantly return a Polars dataframe with the complete canonical taxonomy (for any number of TaxIDs), for easy annotation of your own datasets. 
 - **Batch Processing:** Get Lowest Common Ancestor (LCA) and node-to-node distances for thousands of TaxID pairs at once.
 - **Array-Based Core:** Uses NumPy operations for property lookups and tree traversals.
 - **Pre-build:** Build and save (cache) your taxonomies for instant loading later.
-
-If you prefer an interactive experience for building and exploring taxonomies, a command-line interface is also available:
-[**JolTax-CLI**](https://github.com/SweBiTS/JolTax-CLI).
 
 ## Installation
 
@@ -36,7 +32,7 @@ conda install -c bioconda joltax
 pip install joltax
 ```
 
-Requires: `numpy`, `polars`, `rapidfuzz`.
+Requires: `numpy`, `polars`.
 
 ## Quick Start
 
@@ -51,9 +47,6 @@ tree.save('taxonomy_cache')
 
 # Load the cache
 tree = JolTree.load('taxonomy_cache')
-
-# Find a TaxID by name (fuzzy=False by default)
-results = tree.search_name('Escherchia', fuzzy=True)
 
 # Annotate a list of TaxIDs with their full canonical rank lineages
 # Returns a Polars DataFrame with columns prefixed by 't_' (e.g., t_id, t_macro_group, t_root, t_phylum, t_genus)

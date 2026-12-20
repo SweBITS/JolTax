@@ -94,3 +94,33 @@ def test_valid_tree(taxonomy_files):
     ])
     tree = JolTree(nodes=nodes_file, names=names_file)
     assert tree.get_name(4) == "Clostridia"
+
+
+def test_negative_taxid_rejected(taxonomy_files):
+    """Verify that negative TaxIDs raise TaxonomyIntegrityError."""
+    nodes_file, names_file = taxonomy_files
+    write_nodes(nodes_file, [
+        (1, 1, "no rank"),
+        (-1, 1, "species")
+    ])
+    with pytest.raises(TaxonomyIntegrityError, match="Negative TaxID"):
+        JolTree(nodes=nodes_file, names=names_file)
+
+
+def test_deep_chain_no_recursion_error(tmp_path):
+    """Verify iterative depth calculation handles chains deeper than Python's recursion limit."""
+    depth = 1500
+    nodes_file = tmp_path / "nodes.dmp"
+    names_file = tmp_path / "names.dmp"
+    with open(nodes_file, "w", encoding="utf-8") as nf, open(names_file, "w", encoding="utf-8") as nmf:
+        nf.write("1\t|\t1\t|\tno rank\t|\t\t|\n")
+        nmf.write("1\t|\troot\t|\t\t|\tscientific name\t|\n")
+        for tid in range(2, depth + 2):
+            rank = "species" if tid == depth + 1 else "no rank"
+            nf.write(f"{tid}\t|\t{tid - 1}\t|\t{rank}\t|\t\t|\n")
+            nmf.write(f"{tid}\t|\tnode_{tid}\t|\t\t|\tscientific name\t|\n")
+
+    tree = JolTree(nodes=str(nodes_file), names=str(names_file))
+    assert tree.summary["max_depth"] == depth
+    assert tree.get_distance(1, depth + 1) == depth
+    assert tree.annotate(depth + 1).row(0, named=True)["t_species"] == f"node_{depth + 1}"

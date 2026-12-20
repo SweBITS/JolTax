@@ -4,23 +4,22 @@ joltax/joltree.py
 Implementation of a high-performance, vectorized taxonomy tree.
 """
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 # The minimum version of a saved taxonomy cache that is compatible with this software.
 # Increment this when making breaking changes to the binary layout or metadata structure.
-MINIMUM_CACHE_VERSION = "0.4.0"
+MINIMUM_CACHE_VERSION = "0.5.0"
 
+import datetime
+import json
 import logging
 import os
-import datetime
-from typing import Dict, List, Optional, Set, Union, Tuple, Any
-from collections import namedtuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import polars as pl
-from rapidfuzz import process, fuzz, utils
 
-from .constants import CANONICAL_RANKS, RANK_TO_CODE, MACRO_GROUPS, MACRO_GROUP_LABELS
+from .constants import CANONICAL_RANKS, MACRO_GROUPS, MACRO_GROUP_LABELS
 from .exceptions import TaxIDNotFoundError, TaxonomyIntegrityError
 
 # Set up logging for the module
@@ -39,6 +38,8 @@ class JolTree:
         depths (np.ndarray): Array where depths[i] is the distance from root to node i.
         ranks (np.ndarray): Array where ranks[i] is the numeric index of the rank of node i.
         root_types (np.ndarray): Array where root_types[i] indicates the cellular/acellular status.
+        macro_groups (np.ndarray): Array where macro_groups[i] stores the coarse macro group code.
+        euler_order (np.ndarray): Array mapping Euler Tour entry time to internal node index.
         rank_names (List[str]): List of rank names corresponding to indices in `ranks`.
         top_rank (str): Detected top-level rank ('superkingdom' or 'domain').
         canonical_maps (Dict[str, np.ndarray]): Maps canonical rank names to arrays of ancestor indices.
@@ -52,18 +53,25 @@ class JolTree:
         from NCBI DMP files. Otherwise, it initializes an empty tree.
         
         Args:
-            tax_dir: Path to a directory containing both nodes.dmp and names.dmp.
-            nodes: Path to NCBI nodes.dmp.
-            names: Path to NCBI names.dmp.
+            tax_dir : Path to a directory containing both nodes.dmp and names.dmp.
+            nodes   : Path to NCBI nodes.dmp.
+            names   : Path to NCBI names.dmp.
+            
+        Raises:
+            NotADirectoryError : If `tax_dir` does not exist or is not a directory.
+            FileNotFoundError  : If `nodes` or `names` files do not exist.
+            ValueError         : If only one of `nodes` or `names` is provided.
         """
         # Vectorized internal index mapping (sorted array of TaxIDs)
         self._index_to_id: np.ndarray = np.array([], dtype=np.int32)
+        self._root_idx: int = 0
         
         # Primary arrays (indexed by the dense internal index)
         self.parents: np.ndarray = np.array([], dtype=np.int32)
         self.depths: np.ndarray = np.array([], dtype=np.int32)
         self.ranks: np.ndarray = np.array([], dtype=np.uint8)
         self.root_types: np.ndarray = np.array([], dtype=np.uint8)
+        self.macro_groups: np.ndarray = np.array([], dtype=np.uint8)
         
         # Metadata storage (Polars Series for memory efficiency)
         self._scientific_names: pl.Series = pl.Series("scientific_name", [], dtype=pl.String)
@@ -74,9 +82,10 @@ class JolTree:
         self._source_names: Optional[str] = None
         self._build_time: Optional[str] = None
         
-        # Clade query support (Euler Tour timestamps)
+        # Clade query support (Euler Tour timestamps and inverse DFS pre-order index)
         self.entry_times: np.ndarray = np.array([], dtype=np.int32)
         self.exit_times: np.ndarray = np.array([], dtype=np.int32)
+        self.euler_order: np.ndarray = np.array([], dtype=np.int32)
         
         # Binary lifting table for LCA (initialized on demand)
         self._up_table: Optional[np.ndarray] = None
@@ -85,16 +94,15 @@ class JolTree:
         # Values are internal indices, not TaxIDs. -1 means no ancestor at that rank.
         self.canonical_maps: Dict[str, np.ndarray] = {}
         
-        # Search index (Polars DataFrame: name -> tax_id)
-        self._search_index: pl.DataFrame = pl.DataFrame(schema={"name": pl.String, "tax_id": pl.Int32})
-        
         # Caches for vectorized lookup (prepared during build/load)
         self._sci_names_lookup: Optional[pl.Series] = None
         self._com_names_lookup: Optional[pl.Series] = None
         self._root_types_lookup: Optional[pl.Series] = None
+        self._macro_groups_lookup: Optional[pl.Series] = None
         self._rank_names_series: Optional[pl.Series] = None
         self._ranks_extended: Optional[np.ndarray] = None
         self._root_types_extended: Optional[np.ndarray] = None
+        self._macro_groups_extended: Optional[np.ndarray] = None
         
         # Resolve paths
         nodes_path = nodes
@@ -120,7 +128,7 @@ class JolTree:
         Parses NCBI DMP files and builds the optimized vectorized internal structure.
         
         This process involves:
-        1. Parsing scientific and common names into a Polars search index.
+        1. Parsing scientific and GenBank common names.
         2. Detecting the top rank (superkingdom vs domain).
         3. Integrity Check: Validating tree structure (orphans, roots, self-parenting).
         4. Creating a dense internal mapping (0 to N-1) for all TaxIDs.
@@ -140,13 +148,14 @@ class JolTree:
         self._source_nodes = os.path.abspath(nodes)
         self._source_names = os.path.abspath(names)
         self._build_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        # Invalidate any previously built binary lifting table if rebuilding in place
+        self._up_table = None
         logger.info(f"Starting taxonomy build at {self._build_time}...")
         
         # 1. Parse Names
         logger.info(f"Parsing names from {names}...")
         scientific_names = {}
         common_names = {}
-        search_data = [] # List of (name, tax_id)
         
         with open(names, 'r') as f:
             for name_line in f:
@@ -164,11 +173,6 @@ class JolTree:
                     scientific_names[tax_id] = name_txt
                 elif name_type == 'genbank common name':
                     common_names[tax_id] = name_txt
-                
-                search_data.append({"name": name_txt, "tax_id": tax_id})
-        
-        # Build search index
-        self._search_index = pl.DataFrame(search_data).sort("name")
         
         # 2. Parse Nodes and initial parent structure
         logger.info(f"Parsing nodes from {nodes}...")
@@ -182,6 +186,12 @@ class JolTree:
                 tax_id = int(parts[0].strip())
                 parent_id = int(parts[1].strip())
                 rank = parts[2].strip()
+                
+                if tax_id < 0 or parent_id < 0:
+                    raise TaxonomyIntegrityError(
+                        f"Negative TaxID detected (tax_id={tax_id}, parent_id={parent_id}). "
+                        "All TaxIDs must be non-negative integers."
+                    )
                 
                 temp_parents[tax_id] = parent_id
                 temp_ranks[tax_id] = rank
@@ -213,6 +223,10 @@ class JolTree:
         
         # Mapping rank names to indices
         self.rank_names = sorted(list(all_ranks))
+        if len(self.rank_names) > 255:
+            raise TaxonomyIntegrityError(
+                f"Taxonomy contains {len(self.rank_names)} distinct ranks, exceeding the uint8 limit of 255."
+            )
         rank_to_idx = {r: i for i, r in enumerate(self.rank_names)}
         
         self.parents = np.zeros(num_nodes, dtype=np.int32)
@@ -220,6 +234,9 @@ class JolTree:
         
         # Temporary dict for building parent connections (will be discarded)
         id_to_index_temp = {tid: i for i, tid in enumerate(sorted_tax_ids)}
+        # Resolve root index dynamically rather than assuming TaxID 1 is always at index 0
+        # (e.g., custom taxonomies may contain TaxID 0)
+        self._root_idx = id_to_index_temp[1]
         
         for tid, i in id_to_index_temp.items():
             parent_id = temp_parents[tid]
@@ -238,11 +255,9 @@ class JolTree:
         self._scientific_names = pl.Series("scientific_name", sci_names_list)
         self._common_names = pl.Series("common_name", com_names_list)
 
-        # 4. Calculate depths
+        # 4. Calculate depths iteratively with cycle detection
         logger.info("Calculating node depths...")
-        self.depths = np.zeros(num_nodes, dtype=np.int32)
-        for i in range(num_nodes):
-            self._calculate_depth(i)
+        self._calculate_depths()
             
         # 5. Build Euler Tour for clade queries
         self._build_euler_tour()
@@ -262,9 +277,9 @@ class JolTree:
             if idx != -1:
                 entry = self.entry_times[idx]
                 exit_time = self.exit_times[idx]
-                # Any node with an entry time within the clade's range is a descendant
-                mask = (self.entry_times >= entry) & (self.entry_times <= exit_time)
-                self.root_types[mask] = rtype
+                # Slice the pre-order Euler array directly for O(k) clade assignment
+                clade_indices = self.euler_order[entry : exit_time + 1]
+                self.root_types[clade_indices] = rtype
 
         # 5.75 Identify macro groups for coarse-grained classification
         logger.info("Identifying macro groups for coarse-grained classification...")
@@ -311,8 +326,8 @@ class JolTree:
                 
                 entry = self.entry_times[idx]
                 exit_time = self.exit_times[idx]
-                mask = (self.entry_times >= entry) & (self.entry_times <= exit_time)
-                self.macro_groups[mask] = group_code
+                clade_indices = self.euler_order[entry : exit_time + 1]
+                self.macro_groups[clade_indices] = group_code
             else:
                 logger.warning(f"Macro group '{group_name}' (TaxID {target_tax_id} or name '{expected_name}') not found in the taxonomy tree.")
 
@@ -347,14 +362,22 @@ class JolTree:
     def _prepare_vectorized_caches(self) -> None:
         """Initializes caches used for high-performance vectorized lookups."""
         logger.info("Preparing vectorized lookup caches...")
-        # Scientific names lookup (aligned with dense internal index + 1 for "Unknown")
-        self._sci_names_lookup = self._scientific_names.append(pl.Series([None]))
+        # Scientific names lookup (aligned with dense internal index + 1 trailing None for "Unknown").
+        # Use pl.concat rather than Series.append() (which mutates in place) so the underlying
+        # metadata series remain strictly aligned with _index_to_id across rebuilds and save/load.
+        self._sci_names_lookup = pl.concat([
+            self._scientific_names,
+            pl.Series(self._scientific_names.name, [None], dtype=self._scientific_names.dtype),
+        ])
         
         # Common names lookup
-        self._com_names_lookup = self._common_names.append(pl.Series([None]))
+        self._com_names_lookup = pl.concat([
+            self._common_names,
+            pl.Series(self._common_names.name, [None], dtype=self._common_names.dtype),
+        ])
 
-        # Rank names lookup
-        self._rank_names_series = pl.Series(self.rank_names).append(pl.Series(["unclassified"]))
+        # Rank names lookup (explicit String dtype handles empty trees cleanly)
+        self._rank_names_series = pl.Series(self.rank_names + ["unclassified"], dtype=pl.String)
         
         # Root types lookup
         self._root_types_lookup = pl.Series([None, "cellular", "acellular"])
@@ -372,7 +395,16 @@ class JolTree:
         self._macro_groups_extended = np.append(self.macro_groups, [0]).astype(np.uint8)
 
     def _build_canonical_maps(self) -> None:
-        """Pre-calculates canonical rank ancestors for all nodes."""
+        """
+        Pre-calculates canonical rank ancestors for all nodes via vectorized level-order propagation.
+
+        Processes nodes depth-by-depth from the root downward so each node inherits its
+        parent's canonical ancestors in O(N) vectorized NumPy operations, while enforcing
+        that no lineage contains multiple nodes of the same canonical rank.
+
+        Raises:
+            TaxonomyIntegrityError : If multiple nodes of the same canonical rank appear in a lineage.
+        """
         logger.info("Pre-calculating canonical rank maps...")
         num_nodes = len(self._index_to_id)
         
@@ -382,61 +414,125 @@ class JolTree:
         # Initialize maps with -1 (meaning no ancestor at that rank)
         self.canonical_maps = {rank: np.full(num_nodes, -1, dtype=np.int32) for rank in canonical_columns}
         
-        # Sort nodes by depth to ensure parents are processed before children
-        for i in range(num_nodes):
-            curr_idx = i
-            root_idx = 0 # TaxID 1 is always the first in sorted_tax_ids
-            seen_ranks = set()
-            while True:
-                rank_name = self.rank_names[self.ranks[curr_idx]]
+        if num_nodes == 0:
+            return
+        
+        # Map each canonical column name to its numeric index in self.rank_names (if present in this tree).
+        # Because superkingdom and domain are mutually exclusive, self.top_rank maps 1-to-1 when present.
+        rank_to_idx = {r: i for i, r in enumerate(self.rank_names)}
+        canonical_rank_indices: List[Tuple[str, int]] = []
+        for rank in canonical_columns:
+            ridx = rank_to_idx.get(rank)
+            if ridx is not None:
+                canonical_rank_indices.append((rank, ridx))
+        
+        if not canonical_rank_indices:
+            return
+        
+        # Group node indices by depth so parents (depth d - 1) are always resolved before children (depth d)
+        max_depth = int(np.max(self.depths))
+        depth_order = np.argsort(self.depths, kind='stable').astype(np.int32)
+        depth_counts = np.bincount(self.depths, minlength=max_depth + 1)
+        depth_offsets = np.zeros(max_depth + 2, dtype=np.int64)
+        np.cumsum(depth_counts, out=depth_offsets[1:])
+        
+        # Depth 0: seed root node if the root itself carries a canonical rank
+        root_idx = self._root_idx
+        root_rank = int(self.ranks[root_idx])
+        for rank, target_ridx in canonical_rank_indices:
+            if root_rank == target_ridx:
+                self.canonical_maps[rank][root_idx] = root_idx
+        
+        # Depth 1..max_depth: inherit canonical ancestors from parents, then overlay nodes matching each rank
+        for d in range(1, max_depth + 1):
+            start = int(depth_offsets[d])
+            end = int(depth_offsets[d + 1])
+            if start == end:
+                continue
+            
+            nodes_at_d = depth_order[start:end]
+            parents_at_d = self.parents[nodes_at_d]
+            ranks_at_d = self.ranks[nodes_at_d]
+            
+            for rank, target_ridx in canonical_rank_indices:
+                cmap = self.canonical_maps[rank]
+                inherited = cmap[parents_at_d]
+                cmap[nodes_at_d] = inherited
                 
-                # Normalize superkingdom/domain based on detected top_rank
-                mapped_rank = rank_name
-                if rank_name in ['superkingdom', 'domain']:
-                    mapped_rank = self.top_rank
-                
-                if mapped_rank in self.canonical_maps:
-                    if mapped_rank in seen_ranks:
+                is_target = (ranks_at_d == target_ridx)
+                if np.any(is_target):
+                    matching_nodes = nodes_at_d[is_target]
+                    matching_inherited = inherited[is_target]
+                    
+                    # Integrity check: a node cannot share a canonical rank with an existing ancestor
+                    dup_mask = (matching_inherited != -1)
+                    if np.any(dup_mask):
+                        bad_node = int(matching_nodes[dup_mask][0])
+                        bad_anc = int(matching_inherited[dup_mask][0])
                         raise TaxonomyIntegrityError(
-                            f"Multiple nodes of canonical rank '{mapped_rank}' found in lineage of node {self._index_to_id[i]}. "
-                            f"Ancestors: {self._index_to_id[curr_idx]} and another node."
+                            f"Multiple nodes of canonical rank '{rank}' found in lineage of node {self._index_to_id[bad_node]}. "
+                            f"Ancestors: {self._index_to_id[bad_anc]} and {self._index_to_id[bad_node]}."
                         )
-                    seen_ranks.add(mapped_rank)
-                    self.canonical_maps[mapped_rank][i] = curr_idx
-                
-                if curr_idx == root_idx:
-                    break
-                curr_idx = self.parents[curr_idx]
+                    
+                    cmap[matching_nodes] = matching_nodes
 
-    def _calculate_depth(self, index: int, path: Optional[Set[int]] = None) -> int:
-        """Recursive depth calculation with memoization and cycle detection."""
-        if index == 0: # TaxID 1 is always index 0
-            return 0
-        if self.depths[index] != 0:
-            return self.depths[index]
+    def _calculate_depths(self) -> None:
+        """
+        Calculates node depths iteratively with cycle detection.
+
+        Uses explicit state tracking rather than recursion so arbitrarily deep
+        taxonomies never hit Python's recursion limit.
+
+        Raises:
+            TaxonomyIntegrityError : If a cycle is detected in the parent pointers.
+        """
+        num_nodes = len(self._index_to_id)
+        depths = np.full(num_nodes, -1, dtype=np.int32)
+        if num_nodes == 0:
+            self.depths = depths
+            return
+        
+        depths[self._root_idx] = 0
+        # State array: 0 = unvisited, 1 = on active path, 2 = resolved
+        state = np.zeros(num_nodes, dtype=np.uint8)
+        state[self._root_idx] = 2
+        
+        for start in range(num_nodes):
+            if state[start] == 2:
+                continue
             
-        if path is None:
-            path = set()
+            path: List[int] = []
+            curr = start
+            while state[curr] == 0:
+                state[curr] = 1
+                path.append(curr)
+                curr = int(self.parents[curr])
             
-        if index in path:
-            raise TaxonomyIntegrityError(f"Cycle detected involving TaxID {self._index_to_id[index]}")
+            if state[curr] == 1:
+                raise TaxonomyIntegrityError(f"Cycle detected involving TaxID {self._index_to_id[curr]}")
             
-        path.add(index)
-        d = self._calculate_depth(self.parents[index], path) + 1
-        path.remove(index)
-        self.depths[index] = d
-        return d
+            # Backfill depths from the resolved ancestor down the traced path
+            base_depth = int(depths[curr])
+            for offset, node in enumerate(reversed(path), start=1):
+                depths[node] = base_depth + offset
+                state[node] = 2
+        
+        self.depths = depths
 
     def _build_euler_tour(self) -> None:
-        """Assigns entry/exit times to enable instant clade queries."""
+        """Assigns entry/exit times and DFS pre-order index to enable O(k) clade queries."""
         logger.info("Building Euler Tour index for clade queries...")
         num_nodes = len(self._index_to_id)
         self.entry_times = np.zeros(num_nodes, dtype=np.int32)
         self.exit_times = np.zeros(num_nodes, dtype=np.int32)
+        self.euler_order = np.zeros(num_nodes, dtype=np.int32)
+        
+        if num_nodes == 0:
+            return
         
         # Build adjacency list (children)
-        children = [[] for _ in range(num_nodes)]
-        root_idx = 0 # TaxID 1
+        children: List[List[int]] = [[] for _ in range(num_nodes)]
+        root_idx = self._root_idx
         for i, p in enumerate(self.parents):
             if i != root_idx:
                 children[p].append(i)
@@ -448,6 +544,7 @@ class JolTree:
             idx, processed = stack.pop()
             if not processed:
                 self.entry_times[idx] = timer
+                self.euler_order[timer] = idx
                 timer += 1
                 stack.append((idx, True))
                 for child in reversed(children[idx]):
@@ -460,14 +557,19 @@ class JolTree:
         Returns the dense internal index for a given NCBI TaxID.
         
         Args:
-            tax_id: The NCBI TaxID to look up.
+            tax_id : The NCBI TaxID to look up.
             
         Returns:
             The 0-based internal index, or -1 if the TaxID is not in the tree.
         """
-        idx = np.searchsorted(self._index_to_id, tax_id)
+        # Guard out-of-range values before casting to np.int32 so np.searchsorted
+        # matches _index_to_id's int32 dtype directly instead of copying and upcasting
+        # the entire array to int64 on every scalar lookup.
+        if tax_id < 0 or tax_id > 2147483647:
+            return -1
+        idx = int(np.searchsorted(self._index_to_id, np.int32(tax_id)))
         if idx < len(self._index_to_id) and self._index_to_id[idx] == tax_id:
-            return int(idx)
+            return idx
         return -1
     
     def _get_indices(self, tax_ids: np.ndarray) -> np.ndarray:
@@ -475,18 +577,34 @@ class JolTree:
         Vectorized lookup of internal indices for an array of NCBI TaxIDs.
         
         Args:
-            tax_ids: A NumPy array of NCBI TaxIDs.
+            tax_ids : A NumPy array of NCBI TaxIDs.
             
         Returns:
             A NumPy array of internal indices, with -1 for missing TaxIDs.
         """
+        if len(tax_ids) == 0:
+            return np.array([], dtype=np.int32)
+        
+        # Keep search key in int32 to avoid copying/upcasting _index_to_id to int64
+        if tax_ids.dtype != np.int32:
+            in_range = (tax_ids >= 0) & (tax_ids <= 2147483647)
+            result = np.full(len(tax_ids), -1, dtype=np.int32)
+            if np.any(in_range):
+                sub_ids = tax_ids[in_range].astype(np.int32)
+                sub_indices = np.searchsorted(self._index_to_id, sub_ids)
+                in_bounds = sub_indices < len(self._index_to_id)
+                valid = np.zeros(len(sub_ids), dtype=bool)
+                valid[in_bounds] = self._index_to_id[sub_indices[in_bounds]] == sub_ids[in_bounds]
+                result[in_range] = np.where(valid, sub_indices, -1)
+            return result
+        
         indices = np.searchsorted(self._index_to_id, tax_ids)
         # Handle out of bounds
         mask = indices < len(self._index_to_id)
         # Check for actual equality
         valid = np.zeros(len(tax_ids), dtype=bool)
         valid[mask] = self._index_to_id[indices[mask]] == tax_ids[mask]
-        return np.where(valid, indices, -1)
+        return np.where(valid, indices, -1).astype(np.int32)
 
     def get_lineage(self, tax_id: int, strict: bool = True) -> List[int]:
         """
@@ -514,7 +632,7 @@ class JolTree:
             return []
         
         lineage = []
-        root_idx = 0
+        root_idx = self._root_idx
         
         while True:
             lineage.append(int(self._index_to_id[idx]))
@@ -590,94 +708,24 @@ class JolTree:
             raise TaxIDNotFoundError(f"TaxID {tax_id} not found in taxonomy tree.")
         return None
 
-    def search_name(self, query: str, fuzzy: bool = False, limit: int = 10, score_cutoff: float = 60.0) -> pl.DataFrame:
-        """
-        Searches for TaxIDs by name using exact or fuzzy matching.
-        
-        Args:
-            query: The name string to search for.
-            fuzzy: If True, uses RapidFuzz for approximate matching.
-            limit: Maximum number of candidates to return (fuzzy only).
-            score_cutoff: Minimum similarity score (0-100) for fuzzy matches.
-            
-        Returns:
-            A Polars DataFrame with columns: ['tax_id', 'matched_name', 'scientific_name', 'rank', 'score'].
-            
-        Example:
-            >>> tree.search_name("Escherchia", fuzzy=True, limit=1)
-            shape: (1, 5)
-            ┌────────┬──────────────┬──────────────────┬────────┬───────┐
-            │ tax_id ┆ matched_name ┆ scientific_name  ┆ rank   ┆ score │
-            ╞════════╪══════════════╪══════════════════╪════════╪═══════╡
-            │ 561    ┆ Escherichia  ┆ Escherichia      ┆ genus  ┆ 92.0  │
-            └────────┴──────────────┴──────────────────┴────────┴───────┘
-        """
-        if not fuzzy:
-            matches = self._search_index.filter(pl.col("name") == query)
-            if matches.is_empty():
-                return pl.DataFrame(schema=["tax_id", "name", "rank", "score"])
-            
-            # Vectorized rank lookup for matches
-            tids = matches["tax_id"].to_numpy()
-            indices = self._get_indices(tids)
-            ranks = [self.rank_names[self.ranks[i]] if i != -1 else "unknown" for i in indices]
-            
-            return matches.with_columns([
-                pl.Series("rank", ranks),
-                pl.lit(100.0).alias("score")
-            ])
-
-        # Fuzzy matching path
-        unique_names = self._search_index["name"].unique().to_list()
-            
-        # rapidfuzz extract
-        matches = process.extract(
-            query, 
-            unique_names, 
-            scorer=fuzz.WRatio, 
-            limit=limit, 
-            processor=utils.default_process,
-            score_cutoff=score_cutoff
-        )
-        
-        data = []
-        for match_str, score, _ in matches:
-            # Find all TaxIDs associated with this name
-            tids = self._search_index.filter(pl.col("name") == match_str)["tax_id"].to_list()
-            for tid in tids:
-                idx = self._get_index(tid)
-                rank = self.rank_names[self.ranks[idx]] if idx != -1 else "unknown"
-                
-                # Smart Ranking: Boost scores for canonical ranks
-                rank_boost = 0.0
-                if rank in CANONICAL_RANKS:
-                    rank_boost = 2.0
-                
-                data.append({
-                    "tax_id": tid,
-                    "matched_name": match_str,
-                    "scientific_name": self.get_name(tid),
-                    "rank": rank,
-                    "score": score + rank_boost
-                })
-        
-        if not data:
-            return pl.DataFrame(schema=["tax_id", "matched_name", "scientific_name", "rank", "score"])
-            
-        return pl.DataFrame(data).sort("score", descending=True)
-
     def get_clade(self, tax_id: int, strict: bool = True) -> List[int]:
         """
         Returns all TaxIDs in the clade (descendants) rooted at the given TaxID.
         
-        Uses Euler Tour range indexing for O(1) identification of descendants.
+        Slices the pre-computed Euler Tour pre-order array for O(k) identification
+        of descendants, where k is the clade size.
         
         Args:
-            tax_id: The root NCBI TaxID of the clade.
-            strict: If True, raises TaxIDNotFoundError if the ID is not in the tree.
+            tax_id : The root NCBI TaxID of the clade.
+            strict : If True, raises TaxIDNotFoundError if the ID is not in the tree.
             
         Returns:
-            A list of NCBI TaxIDs belonging to the clade.
+            A list of NCBI TaxIDs belonging to the clade in DFS pre-order (root first).
+            Returns an empty list if the TaxID is not found and strict=False.
+            
+        Raises:
+            TypeError         : If tax_id is not an integer.
+            TaxIDNotFoundError: If tax_id is not in the tree and strict=True.
         """
         if not isinstance(tax_id, (int, np.integer)):
             raise TypeError(f"TaxID must be an integer, got {type(tax_id).__name__}")
@@ -689,22 +737,31 @@ class JolTree:
             return []
         
         entry = self.entry_times[idx]
-        exit = self.exit_times[idx]
+        exit_time = self.exit_times[idx]
         
-        mask = (self.entry_times >= entry) & (self.entry_times <= exit)
-        return self._index_to_id[mask].astype(int).tolist()
+        clade_indices = self.euler_order[entry : exit_time + 1]
+        return self._index_to_id[clade_indices].astype(int).tolist()
 
     def get_clade_at_rank(self, tax_id: int, rank_name: str, strict: bool = True) -> List[int]:
         """
         Returns all descendants of a specific rank within the clade rooted at tax_id.
         
+        Slices the Euler Tour pre-order array so only the clade's k nodes are scanned
+        rather than the full taxonomy.
+        
         Args:
-            tax_id: The root NCBI TaxID of the clade.
-            rank_name: The target rank name (e.g., 'species').
-            strict: If True, raises TaxIDNotFoundError if the tax_id is not in the tree.
+            tax_id    : The root NCBI TaxID of the clade.
+            rank_name : The target rank name (e.g., 'species').
+            strict    : If True, raises TaxIDNotFoundError if the tax_id is not in the tree.
             
         Returns:
-            A list of NCBI TaxIDs of the target rank within the clade.
+            A list of NCBI TaxIDs of the target rank within the clade in DFS pre-order.
+            Returns an empty list if the rank does not exist, no descendants match, or
+            the TaxID is not found with strict=False.
+            
+        Raises:
+            TypeError         : If tax_id is not an integer.
+            TaxIDNotFoundError: If tax_id is not in the tree and strict=True.
             
         Example:
             >>> tree.get_clade_at_rank(2, 'phylum') # All phyla in Bacteria
@@ -726,39 +783,23 @@ class JolTree:
             return []
         
         entry = self.entry_times[idx]
-        exit = self.exit_times[idx]
+        exit_time = self.exit_times[idx]
         
-        mask = (self.entry_times >= entry) & (self.entry_times <= exit) & (self.ranks == target_rank_idx)
-        return self._index_to_id[mask].astype(int).tolist()
+        clade_indices = self.euler_order[entry : exit_time + 1]
+        matching_indices = clade_indices[self.ranks[clade_indices] == target_rank_idx]
+        return self._index_to_id[matching_indices].astype(int).tolist()
 
-    def get_lca(self, tax_id_1: int, tax_id_2: int, strict: bool = True) -> Optional[int]:
+    def _get_lca_index(self, idx1: int, idx2: int) -> int:
         """
-        Finds the Lowest Common Ancestor (LCA) of two NCBI TaxIDs.
-        
-        Uses Hyper-Vectorized binary lifting for O(log Depth) performance.
+        Computes the internal index of the Lowest Common Ancestor for two valid node indices.
         
         Args:
-            tax_id_1: First NCBI TaxID.
-            tax_id_2: Second NCBI TaxID.
-            strict: If True, raises TaxIDNotFoundError if either ID is missing.
+            idx1 : First valid dense internal node index.
+            idx2 : Second valid dense internal node index.
             
         Returns:
-            The NCBI TaxID of the LCA. Returns None if one or both IDs are missing and strict=False.
+            The dense internal index of the LCA node.
         """
-        if not isinstance(tax_id_1, (int, np.integer)):
-            raise TypeError(f"tax_id_1 must be an integer, got {type(tax_id_1).__name__}")
-        if not isinstance(tax_id_2, (int, np.integer)):
-            raise TypeError(f"tax_id_2 must be an integer, got {type(tax_id_2).__name__}")
-            
-        idx1 = self._get_index(tax_id_1)
-        idx2 = self._get_index(tax_id_2)
-        
-        if idx1 == -1 or idx2 == -1:
-            if strict:
-                missing = tax_id_1 if idx1 == -1 else tax_id_2
-                raise TaxIDNotFoundError(f"TaxID {missing} not found in taxonomy tree.")
-            return None
-            
         self._ensure_up_table()
         up_table = self._up_table
         assert up_table is not None, "up_table must be initialized"
@@ -766,96 +807,47 @@ class JolTree:
         if self.depths[idx1] < self.depths[idx2]:
             idx1, idx2 = idx2, idx1
         
-        diff = self.depths[idx1] - self.depths[idx2]
+        diff = int(self.depths[idx1] - self.depths[idx2])
         max_log = up_table.shape[0]
         
         for i in range(max_log):
             if (diff >> i) & 1:
-                idx1 = up_table[i, idx1]
+                idx1 = int(up_table[i, idx1])
                 
         if idx1 == idx2:
-            return int(self._index_to_id[idx1])
+            return idx1
             
         for i in reversed(range(max_log)):
-            up1 = up_table[i, idx1]
-            up2 = up_table[i, idx2]
+            up1 = int(up_table[i, idx1])
+            up2 = int(up_table[i, idx2])
             if up1 != up2:
                 idx1 = up1
                 idx2 = up2
                 
-        return int(self._index_to_id[self.parents[idx1]])
+        return int(self.parents[idx1])
 
-    def get_distance(self, tax_id_1: int, tax_id_2: int, strict: bool = True) -> Optional[int]:
+    def _get_lca_indices_batch(self, idx1: np.ndarray, idx2: np.ndarray) -> np.ndarray:
         """
-        Calculates the distance (number of edges) between two NCBI TaxIDs.
+        Computes internal LCA indices for arrays of internal node indices via binary lifting.
         
         Args:
-            tax_id_1: First NCBI TaxID.
-            tax_id_2: Second NCBI TaxID.
-            strict: If True, raises TaxIDNotFoundError if either ID is missing.
+            idx1 : First 1D NumPy array of internal node indices (-1 indicates missing).
+            idx2 : Second 1D NumPy array of internal node indices (-1 indicates missing).
             
         Returns:
-            The number of edges between the nodes. Returns None if nodes are missing and strict=False.
+            A NumPy int32 array of internal LCA node indices, with -1 where either input is -1.
         """
-        if not isinstance(tax_id_1, (int, np.integer)):
-            raise TypeError(f"tax_id_1 must be an integer, got {type(tax_id_1).__name__}")
-        if not isinstance(tax_id_2, (int, np.integer)):
-            raise TypeError(f"tax_id_2 must be an integer, got {type(tax_id_2).__name__}")
-            
-        lca_id = self.get_lca(tax_id_1, tax_id_2, strict=strict)
-        if lca_id is None:
-            return None
-            
-        idx1 = self._get_index(tax_id_1)
-        idx2 = self._get_index(tax_id_2)
-        idx_lca = self._get_index(lca_id)
+        if len(idx1) == 0:
+            return np.array([], dtype=np.int32)
         
-        return int(self.depths[idx1] + self.depths[idx2] - 2 * self.depths[idx_lca])
-
-    def get_lca_batch(self, ids1: Union[List[int], np.ndarray], ids2: Union[List[int], np.ndarray], strict: bool = True) -> np.ndarray:
-        """
-        Calculates Lowest Common Ancestor for arrays of NCBI TaxIDs.
-        
-        Hyper-vectorized implementation using transposed binary lifting.
-        Capable of resolving millions of pairs per second.
-        
-        Args:
-            ids1: First array of NCBI TaxIDs.
-            ids2: Second array of NCBI TaxIDs.
-            strict: If True, raises TaxIDNotFoundError if any ID is missing from the tree.
-            
-        Returns:
-            A NumPy array of LCA TaxIDs. Missing IDs result in -1 if strict=False.
-        """
-        if not isinstance(ids1, (list, np.ndarray)):
-            raise TypeError(f"ids1 must be a list or numpy array, got {type(ids1).__name__}")
-        if not isinstance(ids2, (list, np.ndarray)):
-            raise TypeError(f"ids2 must be a list or numpy array, got {type(ids2).__name__}")
-            
-        ids1_arr = np.array(ids1, dtype=np.int32)
-        ids2_arr = np.array(ids2, dtype=np.int32)
-        
-        if ids1_arr.shape != ids2_arr.shape:
-            raise ValueError("Input arrays must have the same shape.")
-            
         self._ensure_up_table()
         up_table = self._up_table
         assert up_table is not None, "up_table must be initialized"
         
-        idx1 = self._get_indices(ids1_arr)
-        idx2 = self._get_indices(ids2_arr)
-        
-        if strict:
-            missing1 = ids1_arr[idx1 == -1]
-            missing2 = ids2_arr[idx2 == -1]
-            if len(missing1) > 0 or len(missing2) > 0:
-                first_missing = missing1[0] if len(missing1) > 0 else missing2[0]
-                raise TaxIDNotFoundError(f"TaxID {first_missing} (and possibly others) not found in taxonomy tree.")
-        
-        # Handle missing IDs by pointing to root (index 0)
+        # Handle missing IDs by pointing to root index during vectorized lifting
         valid_mask = (idx1 != -1) & (idx2 != -1)
-        s_idx1 = np.where(valid_mask, idx1, 0)
-        s_idx2 = np.where(valid_mask, idx2, 0)
+        s_idx1 = np.where(valid_mask, idx1, self._root_idx)
+        s_idx2 = np.where(valid_mask, idx2, self._root_idx)
         
         # 1. Bring both nodes to the same depth
         d1 = self.depths[s_idx1]
@@ -869,7 +861,7 @@ class JolTree:
         max_log = up_table.shape[0]
         
         for i in range(max_log):
-            mask = (diff >> i) & 1 == 1
+            mask = ((diff >> i) & 1) == 1
             if np.any(mask):
                 s_idx1[mask] = up_table[i, s_idx1[mask]]
             
@@ -890,23 +882,97 @@ class JolTree:
                 sub2[diff_up] = up2[diff_up]
             
             lca_indices[not_same] = self.parents[sub1]
-            
-        results = self._index_to_id[lca_indices]
-        # Return -1 for pairs involving missing IDs
-        results[~valid_mask] = -1
-        return results
+        
+        lca_indices[~valid_mask] = -1
+        return lca_indices
 
-    def get_distance_batch(self, ids1: Union[List[int], np.ndarray], ids2: Union[List[int], np.ndarray], strict: bool = True) -> np.ndarray:
+    def get_lca(self, tax_id_1: int, tax_id_2: int, strict: bool = True) -> Optional[int]:
         """
-        Vectorized distance calculation for arrays of NCBI TaxIDs.
+        Finds the Lowest Common Ancestor (LCA) of two NCBI TaxIDs.
+        
+        Uses Hyper-Vectorized binary lifting for O(log Depth) performance.
         
         Args:
-            ids1: First array of NCBI TaxIDs.
-            ids2: Second array of NCBI TaxIDs.
-            strict: If True, raises TaxIDNotFoundError if any ID is missing from the tree.
+            tax_id_1 : First NCBI TaxID.
+            tax_id_2 : Second NCBI TaxID.
+            strict   : If True, raises TaxIDNotFoundError if either ID is missing.
             
         Returns:
-            A NumPy array of edge distances. Missing IDs result in -1 if strict=False.
+            The NCBI TaxID of the LCA. Returns None if one or both IDs are missing and strict=False.
+            
+        Raises:
+            TypeError         : If tax_id_1 or tax_id_2 is not an integer.
+            TaxIDNotFoundError: If either TaxID is not in the tree and strict=True.
+        """
+        if not isinstance(tax_id_1, (int, np.integer)):
+            raise TypeError(f"tax_id_1 must be an integer, got {type(tax_id_1).__name__}")
+        if not isinstance(tax_id_2, (int, np.integer)):
+            raise TypeError(f"tax_id_2 must be an integer, got {type(tax_id_2).__name__}")
+            
+        idx1 = self._get_index(tax_id_1)
+        idx2 = self._get_index(tax_id_2)
+        
+        if idx1 == -1 or idx2 == -1:
+            if strict:
+                missing = tax_id_1 if idx1 == -1 else tax_id_2
+                raise TaxIDNotFoundError(f"TaxID {missing} not found in taxonomy tree.")
+            return None
+            
+        lca_idx = self._get_lca_index(idx1, idx2)
+        return int(self._index_to_id[lca_idx])
+
+    def get_distance(self, tax_id_1: int, tax_id_2: int, strict: bool = True) -> Optional[int]:
+        """
+        Calculates the distance (number of edges) between two NCBI TaxIDs.
+        
+        Args:
+            tax_id_1 : First NCBI TaxID.
+            tax_id_2 : Second NCBI TaxID.
+            strict   : If True, raises TaxIDNotFoundError if either ID is missing.
+            
+        Returns:
+            The number of edges between the nodes. Returns None if nodes are missing and strict=False.
+            
+        Raises:
+            TypeError         : If tax_id_1 or tax_id_2 is not an integer.
+            TaxIDNotFoundError: If either TaxID is not in the tree and strict=True.
+        """
+        if not isinstance(tax_id_1, (int, np.integer)):
+            raise TypeError(f"tax_id_1 must be an integer, got {type(tax_id_1).__name__}")
+        if not isinstance(tax_id_2, (int, np.integer)):
+            raise TypeError(f"tax_id_2 must be an integer, got {type(tax_id_2).__name__}")
+            
+        idx1 = self._get_index(tax_id_1)
+        idx2 = self._get_index(tax_id_2)
+        
+        if idx1 == -1 or idx2 == -1:
+            if strict:
+                missing = tax_id_1 if idx1 == -1 else tax_id_2
+                raise TaxIDNotFoundError(f"TaxID {missing} not found in taxonomy tree.")
+            return None
+            
+        idx_lca = self._get_lca_index(idx1, idx2)
+        return int(self.depths[idx1] + self.depths[idx2] - 2 * self.depths[idx_lca])
+
+    def get_lca_batch(self, ids1: Union[List[int], np.ndarray], ids2: Union[List[int], np.ndarray], strict: bool = True) -> np.ndarray:
+        """
+        Calculates Lowest Common Ancestor for arrays of NCBI TaxIDs.
+        
+        Hyper-vectorized implementation using transposed binary lifting.
+        Capable of resolving millions of pairs per second.
+        
+        Args:
+            ids1   : First array of NCBI TaxIDs.
+            ids2   : Second array of NCBI TaxIDs.
+            strict : If True, raises TaxIDNotFoundError if any ID is missing from the tree.
+            
+        Returns:
+            A NumPy array of LCA TaxIDs. Missing IDs result in -1 if strict=False.
+            
+        Raises:
+            TypeError         : If ids1 or ids2 is not a list or numpy array.
+            ValueError        : If ids1 and ids2 do not have the same shape.
+            TaxIDNotFoundError: If any TaxID is missing and strict=True.
         """
         if not isinstance(ids1, (list, np.ndarray)):
             raise TypeError(f"ids1 must be a list or numpy array, got {type(ids1).__name__}")
@@ -916,14 +982,72 @@ class JolTree:
         ids1_arr = np.array(ids1, dtype=np.int32)
         ids2_arr = np.array(ids2, dtype=np.int32)
         
-        lca_ids = self.get_lca_batch(ids1_arr, ids2_arr, strict=strict)
+        if ids1_arr.shape != ids2_arr.shape:
+            raise ValueError("Input arrays must have the same shape.")
+            
+        idx1 = self._get_indices(ids1_arr)
+        idx2 = self._get_indices(ids2_arr)
+        
+        if strict:
+            missing1 = ids1_arr[idx1 == -1]
+            missing2 = ids2_arr[idx2 == -1]
+            if len(missing1) > 0 or len(missing2) > 0:
+                first_missing = missing1[0] if len(missing1) > 0 else missing2[0]
+                raise TaxIDNotFoundError(f"TaxID {first_missing} (and possibly others) not found in taxonomy tree.")
+        
+        lca_indices = self._get_lca_indices_batch(idx1, idx2)
+        
+        results = np.full(len(ids1_arr), -1, dtype=np.int32)
+        valid_mask = lca_indices != -1
+        if np.any(valid_mask):
+            results[valid_mask] = self._index_to_id[lca_indices[valid_mask]]
+        return results
+
+    def get_distance_batch(self, ids1: Union[List[int], np.ndarray], ids2: Union[List[int], np.ndarray], strict: bool = True) -> np.ndarray:
+        """
+        Vectorized distance calculation for arrays of NCBI TaxIDs.
+        
+        Resolves input TaxIDs to internal indices once and delegates LCA computation
+        directly to `_get_lca_indices_batch` to avoid redundant binary searches.
+        
+        Args:
+            ids1   : First array of NCBI TaxIDs.
+            ids2   : Second array of NCBI TaxIDs.
+            strict : If True, raises TaxIDNotFoundError if any ID is missing from the tree.
+            
+        Returns:
+            A NumPy array of edge distances. Missing IDs result in -1 if strict=False.
+            
+        Raises:
+            TypeError         : If ids1 or ids2 is not a list or numpy array.
+            ValueError        : If ids1 and ids2 do not have the same shape.
+            TaxIDNotFoundError: If any TaxID is missing and strict=True.
+        """
+        if not isinstance(ids1, (list, np.ndarray)):
+            raise TypeError(f"ids1 must be a list or numpy array, got {type(ids1).__name__}")
+        if not isinstance(ids2, (list, np.ndarray)):
+            raise TypeError(f"ids2 must be a list or numpy array, got {type(ids2).__name__}")
+            
+        ids1_arr = np.array(ids1, dtype=np.int32)
+        ids2_arr = np.array(ids2, dtype=np.int32)
+        
+        if ids1_arr.shape != ids2_arr.shape:
+            raise ValueError("Input arrays must have the same shape.")
         
         idx1 = self._get_indices(ids1_arr)
         idx2 = self._get_indices(ids2_arr)
-        idx_lca = self._get_indices(lca_ids)
+        
+        if strict:
+            missing1 = ids1_arr[idx1 == -1]
+            missing2 = ids2_arr[idx2 == -1]
+            if len(missing1) > 0 or len(missing2) > 0:
+                first_missing = missing1[0] if len(missing1) > 0 else missing2[0]
+                raise TaxIDNotFoundError(f"TaxID {first_missing} (and possibly others) not found in taxonomy tree.")
+        
+        idx_lca = self._get_lca_indices_batch(idx1, idx2)
         
         # Mask invalid lookups
-        valid = (idx1 != -1) & (idx2 != -1) & (idx_lca != -1)
+        valid = idx_lca != -1
         
         dists = np.full(len(ids1_arr), -1, dtype=np.int32)
         if np.any(valid):
@@ -1066,7 +1190,13 @@ class JolTree:
             
         logger.info("Initializing binary lifting table (Hyper-Vectorized)...")
         num_nodes = len(self._index_to_id)
-        max_log = int(np.ceil(np.log2(np.max(self.depths) + 1)))
+        if num_nodes == 0:
+            self._up_table = np.zeros((1, 0), dtype=np.int32)
+            return
+        
+        # Ensure at least 1 level (2^0 = parents) even for a single-node tree where max_depth == 0
+        max_depth = int(np.max(self.depths))
+        max_log = max(1, int(np.ceil(np.log2(max_depth + 1))))
         
         # Shape: (max_log, num_nodes) - optimized for contiguous column access
         up_table = np.zeros((max_log, num_nodes), dtype=np.int32)
@@ -1085,11 +1215,12 @@ class JolTree:
         """
         Saves the vectorized tree and metadata to a directory for fast loading.
         
-        Uses NumPy .npy format for numerical arrays and Apache Arrow IPC for 
-        Polars string stores, ensuring nearly instantaneous zero-copy loading.
+        Uses NumPy .npy format for numerical arrays, Apache Arrow IPC for 
+        Polars string stores, and JSON for provenance metadata, ensuring safe 
+        and nearly instantaneous zero-copy loading.
         
         Args:
-            directory: Path to the cache directory.
+            directory : Path to the cache directory.
         """
         if not os.path.exists(directory):
             os.makedirs(directory)
@@ -1103,11 +1234,11 @@ class JolTree:
         np.save(os.path.join(directory, "macro_groups.npy"), self.macro_groups)
         np.save(os.path.join(directory, "entry_times.npy"), self.entry_times)
         np.save(os.path.join(directory, "exit_times.npy"), self.exit_times)
+        np.save(os.path.join(directory, "euler_order.npy"), self.euler_order)
         
         # Save Polars metadata
         self._scientific_names.to_frame().write_ipc(os.path.join(directory, "scientific_names.ipc"))
         self._common_names.to_frame().write_ipc(os.path.join(directory, "common_names.ipc"))
-        self._search_index.write_ipc(os.path.join(directory, "search_index.ipc"))
 
         maps_dir = os.path.join(directory, "canonical_maps")
         if not os.path.exists(maps_dir):
@@ -1115,20 +1246,20 @@ class JolTree:
         for rank, arr in self.canonical_maps.items():
             np.save(os.path.join(maps_dir, f"{rank}.npy"), arr)
             
-        import pickle
-        with open(os.path.join(directory, "metadata.pkl"), 'wb') as f:
-            pickle.dump({
-                "rank_names": self.rank_names,
-                "top_rank": self.top_rank,
-                "provenance": {
-                    "build_time": self._build_time,
-                    "source_nodes": self._source_nodes,
-                    "source_names": self._source_names,
-                    "package_version": __version__,
-                    "node_count": len(self._index_to_id),
-                    "max_depth": int(np.max(self.depths))
-                }
-            }, f)
+        metadata = {
+            "rank_names": self.rank_names,
+            "top_rank": self.top_rank,
+            "provenance": {
+                "build_time": self._build_time,
+                "source_nodes": self._source_nodes,
+                "source_names": self._source_names,
+                "package_version": __version__,
+                "node_count": len(self._index_to_id),
+                "max_depth": int(np.max(self.depths)) if len(self.depths) > 0 else 0,
+            },
+        }
+        with open(os.path.join(directory, "metadata.json"), "w", encoding="utf-8") as f:
+            json.dump(metadata, f, indent=2)
 
     @classmethod
     def load(cls, directory: str) -> 'JolTree':
@@ -1139,22 +1270,33 @@ class JolTree:
         package version.
         
         Args:
-            directory: Path to the binary cache directory.
+            directory : Path to the binary cache directory.
             
         Returns:
             An initialized JolTree object.
             
         Raises:
-            RuntimeError: If the cache version is incompatible.
+            FileNotFoundError      : If `metadata.json` (and no legacy `metadata.pkl`) is found.
+            RuntimeError           : If the cache version or format is incompatible.
+            TaxonomyIntegrityError : If a non-empty cached taxonomy is missing TaxID 1 (root).
         """
         logger.info(f"Loading binary cache from {directory}...")
         
-        import pickle
-        with open(os.path.join(directory, "metadata.pkl"), 'rb') as f:
-            meta = pickle.load(f)
+        meta_json_path = os.path.join(directory, "metadata.json")
+        meta_pkl_path = os.path.join(directory, "metadata.pkl")
+        if not os.path.exists(meta_json_path):
+            if os.path.exists(meta_pkl_path):
+                raise RuntimeError(
+                    f"Incompatible taxonomy cache (legacy pickle metadata). "
+                    f"Minimum required: {MINIMUM_CACHE_VERSION}. Please rebuild with build_from_dmp()."
+                )
+            raise FileNotFoundError(f"Taxonomy cache metadata not found: {meta_json_path}")
+        
+        with open(meta_json_path, "r", encoding="utf-8") as f:
+            meta = json.load(f)
             prov = meta.get("provenance", {})
             saved_version = prov.get("package_version", "unknown")
-            def version_to_tuple(v):
+            def version_to_tuple(v: Any) -> Tuple[int, ...]:
                 try:
                     return tuple(map(int, v.split('.')))
                 except (ValueError, AttributeError):
@@ -1180,11 +1322,19 @@ class JolTree:
         tree.macro_groups = np.load(os.path.join(directory, "macro_groups.npy"))
         tree.entry_times = np.load(os.path.join(directory, "entry_times.npy"))
         tree.exit_times = np.load(os.path.join(directory, "exit_times.npy"))
+        tree.euler_order = np.load(os.path.join(directory, "euler_order.npy"))
+        
+        if len(tree._index_to_id) > 0:
+            root_idx = tree._get_index(1)
+            if root_idx == -1:
+                raise TaxonomyIntegrityError("TaxID 1 (root) is missing from cached taxonomy.")
+            tree._root_idx = root_idx
+        else:
+            tree._root_idx = 0
         
         # Load Polars metadata
         tree._scientific_names = pl.read_ipc(os.path.join(directory, "scientific_names.ipc"))["scientific_name"]
         tree._common_names = pl.read_ipc(os.path.join(directory, "common_names.ipc"))["common_name"]
-        tree._search_index = pl.read_ipc(os.path.join(directory, "search_index.ipc"))
 
         maps_dir = os.path.join(directory, "canonical_maps")
         if os.path.exists(maps_dir):

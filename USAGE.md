@@ -19,7 +19,7 @@ This guide provides a deep dive into the `joltax` package, its core algorithms, 
 Starting in version 0.1.1, all metadata (names, ranks) is stored in a **vectorized String Store** using Polars and Apache Arrow IPC. This reduces the RAM footprint and enables fast loading from disk.
 
 ### Euler Tour Indexing
-To make clade queries (getting all descendants of a node) fast, `joltax` performs a one-time traversal to assign **Entry** and **Exit** timestamps to every node. A node $v$ is a descendant of $u$ if and only if $entry[u] \le entry[v] \le exit[u]$. This turns a tree traversal into a numeric range query.
+To make clade queries (getting all descendants of a node) fast, `joltax` performs a one-time traversal to assign **Entry** and **Exit** timestamps to every node alongside a DFS pre-order array (`euler_order`). A node $v$ is a descendant of $u$ if and only if $entry[u] \le entry[v] \le exit[u]$, allowing clade retrieval via a direct $O(k)$ slice of `euler_order[entry[u] : exit[u] + 1]` in DFS pre-order rather than scanning the entire tree.
 
 ### Binary Lifting (Skip Tables)
 Finding the Lowest Common Ancestor (LCA) uses binary lifting. Instead of walking up one step at a time, each node stores its $2^k$-th ancestor (2nd, 4th, 8th, 16th, etc.). In version 0.1.1, the table is transposed and vectorized to support **high-throughput batch processing**.
@@ -68,20 +68,7 @@ tree = JolTree.load("ncbi_cache")
 tree._ensure_up_table()
 ```
 
-### 3. Searching for Taxa by Name
-You can find TaxIDs using exact or fuzzy matching via the Polars search index.
-
-```python
-# 1. Exact match (O(log N) lookup)
-df = tree.search_name("Escherichia coli")
-
-# 2. Fuzzy match (handles typos, returns ranked candidates)
-# Results are boosted for canonical ranks (Genus, Species, etc.)
-results = tree.search_name("Escherchia", fuzzy=True, limit=5)
-print(results)
-```
-
-### 4. Analyzing a Clade
+### 3. Analyzing a Clade
 Suppose you are studying the diversity of a specific genus or family.
 
 ```python
@@ -94,7 +81,7 @@ bacteria_species = tree.get_clade_at_rank(2, 'species')
 print(f"Total unique species in Bacteria: {len(bacteria_species):,}")
 ```
 
-### 5. Batch LCA & Distance (Batching)
+### 4. Batch LCA & Distance (Batching)
 For large-scale comparisons, avoid Python loops and use the vectorized batch methods.
 
 ```python
@@ -108,7 +95,7 @@ lcas = tree.get_lca_batch(ids1, ids2)
 dists = tree.get_distance_batch(ids1, ids2)
 ```
 
-### 6. Annotating a Table
+### 5. Annotating a Table
 A common use case: turning a column of TaxIDs into a full taxonomic table with lineage information. `joltax` uses **Polars** for efficient mass annotation.
 
 Starting in version 0.2.0, all output columns are prefixed with `t_` (e.g., `t_phylum`, `t_scientific_name`) to avoid collisions when joining with your own data. The input TaxID column is renamed to `t_id`.
@@ -132,14 +119,14 @@ import numpy as np
 tax_ids = np.random.choice(tree._index_to_id, 1000000)
 
 # Mass annotation (under 1 second)
-# Returns columns: ['t_id', 't_macro_group', 't_root', 't_domain', ..., 't_scientific_name', 't_rank']
+# Returns columns: ['t_id', 't_macro_group', 't_root', 't_domain', ..., 't_scientific_name', 't_common_name', 't_rank']
 df = tree.annotate(tax_ids)
 
 # Save to Parquet or CSV using Polars
 df.write_parquet("annotated_results.parquet")
 ```
 
-### 7. Chaining Operations (Advanced Querying)
+### 6. Chaining Operations (Advanced Querying)
 Because `joltax` methods are designed to return standardized types (lists of integers and Polars DataFrames), you can chain operations for complex queries in a single line.
 
 ```python
@@ -155,13 +142,13 @@ This pattern is efficient: it avoids Python loops and uses the library's interna
 
 ---
 
-### 8. Error Handling (Strict vs. Safe Mode)
+### 7. Error Handling (Strict vs. Safe Mode)
 By default, `joltax` operates in **Strict Mode** (`strict=True`). 
 
-#### 8.1 `TaxIDNotFoundError`
+#### 7.1 `TaxIDNotFoundError`
 If you request metadata or a relationship for a TaxID that does not exist in the tree, it will raise a `TaxIDNotFoundError`.
 
-#### 8.2 `TaxonomyIntegrityError`
+#### 7.2 `TaxonomyIntegrityError`
 During the `build_from_dmp` phase, `joltax` performs strict validation. If it detects cycles, orphaned nodes, or multiple canonical ranks in a single lineage, it will raise a `TaxonomyIntegrityError`.
 
 To handle missing IDs gracefully during queries (e.g., when processing old datasets with deprecated TaxIDs), you can use **Safe Mode** (`strict=False`).
@@ -198,17 +185,17 @@ Returns the scientific name of the given TaxID. Raises `TaxIDNotFoundError` if I
 #### `get_common_name(tax_id: int, strict: bool = True) -> Optional[str]`
 Returns the GenBank common name, if available. Returns `None` for valid TaxIDs without a common name (no error).
 
-#### `search_name(query: str, fuzzy: bool = False, limit: int = 10) -> polars.DataFrame`
-Finds TaxIDs matching the query string. (Fuzzy search does not use the `strict` flag).
+#### `get_rank(tax_id: int, strict: bool = True) -> Optional[str]`
+Returns the taxonomic rank (e.g., `'species'`, `'genus'`) for the given TaxID.
 
 #### `get_lineage(tax_id: int, strict: bool = True) -> List[int]`
 Returns the full path from the root (ID: 1) to the given TaxID.
 
 #### `get_clade(tax_id: int, strict: bool = True) -> List[int]`
-Returns a list of all TaxIDs (descendants) rooted at the given node.
+Returns a list of all TaxIDs (descendants) rooted at the given node in DFS pre-order (root first).
 
 #### `get_clade_at_rank(tax_id: int, rank_name: str, strict: bool = True) -> List[int]`
-Returns all descendants of `tax_id` that belong to the specified rank.
+Returns all descendants of `tax_id` that belong to the specified rank in DFS pre-order.
 
 #### `get_lca(tax_id_1: int, tax_id_2: int, strict: bool = True) -> Optional[int]`
 Finds the Lowest Common Ancestor of two nodes.
@@ -227,7 +214,7 @@ Vectorized batch distance calculation. If `strict=False`, missing IDs result in 
 ### Mass Operations
 
 #### `annotate(tax_ids: Union[int, List[int], np.ndarray], strict: bool = True) -> polars.DataFrame`
-Produces a formatted Polars DataFrame. If `strict=False`, rows with missing TaxIDs will have `null` values for all metadata columns.
+Produces a formatted Polars DataFrame. If `strict=False`, rows with missing TaxIDs receive `null` for `t_root`, canonical ranks, `t_scientific_name`, and `t_common_name`, `"unclassified"` for `t_rank`, and `"Other"` for `t_macro_group`.
 
 ---
 
