@@ -6,23 +6,23 @@ This guide provides a deep dive into the `joltax` package, its core algorithms, 
 1. [Core Concepts](#core-concepts)
 2. [Workflow: How-To Guide](#workflow-how-to-guide)
 3. [API Reference](#api-reference)
-4. [The 2025 Taxonomy Standard](#the-2025-taxonomy-standard)
+4. [The 2025 Taxonomy Standard & GTDB Support](#the-2025-taxonomy-standard--gtdb-support)
 
 ---
 
 ## Core Concepts
 
 ### Vectorization
-`joltax` stores the entire taxonomy in contiguous NumPy arrays. A TaxID becomes a direct index into these arrays, allowing for O(1) attribute lookups and hardware-accelerated batch operations.
+`joltax` maps all TaxIDs into a dense, sorted 0-based `int32` index space backed by contiguous NumPy arrays, enabling $O(\log N)$ binary-search lookups and hardware-accelerated batch operations.
 
-### Metadata Storage (v0.1.1)
-Starting in version 0.1.1, all metadata (names, ranks) is stored in a **vectorized String Store** using Polars and Apache Arrow IPC. This reduces the RAM footprint and enables fast loading from disk.
+### Metadata Storage
+Scientific and GenBank common names are stored in a consolidated **Apache Arrow IPC** table (`names.ipc`) via Polars, reducing RAM usage and enabling ~25–35 ms cache loading from disk.
 
 ### Euler Tour Indexing
-To make clade queries (getting all descendants of a node) fast, `joltax` performs a one-time traversal to assign **Entry** and **Exit** timestamps to every node alongside a DFS pre-order array (`euler_order`). A node $v$ is a descendant of $u$ if and only if $entry[u] \le entry[v] \le exit[u]$, allowing clade retrieval via a direct $O(k)$ slice of `euler_order[entry[u] : exit[u] + 1]` in DFS pre-order rather than scanning the entire tree.
+During build, `joltax` builds a Compressed Sparse Row (CSR) child index and runs a single iterative DFS to assign **Entry** and **Exit** timestamps alongside a DFS pre-order array (`euler_order`). A node $v$ is a descendant of $u$ if and only if $\text{entry}[u] \le \text{entry}[v] \le \text{exit}[u]$, allowing clade retrieval via a direct $O(k)$ slice of `euler_order[entry[u] : exit[u] + 1]` in DFS pre-order rather than scanning the entire tree.
 
 ### Binary Lifting (Skip Tables)
-Finding the Lowest Common Ancestor (LCA) uses binary lifting. Instead of walking up one step at a time, each node stores its $2^k$-th ancestor (2nd, 4th, 8th, 16th, etc.). In version 0.1.1, the table is transposed and vectorized to support **high-throughput batch processing**.
+Finding the Lowest Common Ancestor (LCA) uses binary lifting. Each node stores its $2^k$-th ancestor in a transposed skip table (`(max_log, N)`) so vectorized batch jumps read contiguous memory and resolve hundreds of thousands of pairs in milliseconds.
 
 ---
 
@@ -31,197 +31,187 @@ Finding the Lowest Common Ancestor (LCA) uses binary lifting. Instead of walking
 A typical research workflow involving `joltax` consists of three stages: **Build**, **Query**, and **Annotate**.
 
 ### 1. The Build-and-Cache Phase
-You only need to build the tree once from NCBI or GTDB `.dmp` files. Currently, JolTax doesn't offer a download option, you will have to get the files yourself.
-
+You only need to build the tree once from NCBI, GTDB, or merged NCBI+GTDB `.dmp` files. Currently, JolTax does not download taxonomy dumps automatically.
 
 ```python
 import logging
 from joltax import JolTree
 
-# Enable logging to see the build progress
-logging.getLogger('joltax').setLevel(logging.INFO)
+# Enable logging to see build progress
+logging.getLogger("joltax").setLevel(logging.INFO)
 
-# Initial build (takes ~60-90 seconds for full the NCBI taxonomy)
+# Initial build (~5 seconds for a full 2.4M-node taxonomy)
 # Option 1: Point to individual nodes.dmp and names.dmp files
 tree = JolTree(
-    nodes='taxonomy/nodes.dmp', 
-    names='taxonomy/names.dmp'
+    nodes="taxonomy/nodes.dmp",
+    names="taxonomy/names.dmp",
 )
 
-# Option 2: Point to a directory containing the dmp files
-tree = JolTree('taxonomy/')
+# Option 2: Point to a directory containing nodes.dmp and names.dmp
+tree = JolTree("taxonomy/")
 
 # Save to a binary cache directory for later use
 tree.save("ncbi_cache")
 ```
 
 ### 2. The Daily Research Phase (Fast Loading)
-In your daily scripts, you can load the processed cache in under a second. `joltax` automatically validates the cache version to ensure compatibility.
+In your daily scripts, you can load the processed cache in tens of milliseconds. `joltax` automatically validates cache version, array lengths, sorting, and root integrity on load.
 
 ```python
 from joltax import JolTree
 
 # Load the taxonomy
 tree = JolTree.load("ncbi_cache")
+print(tree)            # JolTree(nodes=2,402,152, top_rank='domain', max_depth=38)
+print(len(tree))       # 2402152
+print(9606 in tree)    # True
 
-# PERFORMANCE TIP: For high-throughput API use, pre-warm the LCA cache
-tree._ensure_up_table()
+# PERFORMANCE TIP: For latency-sensitive LCA/distance workloads, pre-warm the skip table
+tree.prepare_lca()
 ```
 
 ### 3. Analyzing a Clade
-Suppose you are studying the diversity of a specific genus or family.
+Suppose you are studying the diversity of a specific genus or domain.
 
 ```python
-# 1. Get all nodes within the Bacteria clade (NCBI ID: 2)
-bacteria_nodes = tree.get_clade(2)
-print(f"Total nodes in Bacteria: {len(bacteria_nodes):,}")
+# 1. Get all nodes within a clade in DFS pre-order (root first)
+entero_nodes = tree.get_clade(543)
+print(f"Total nodes in Enterobacteriaceae: {len(entero_nodes):,}")
 
 # 2. Get only the TaxIDs of rank "species" within that clade
-bacteria_species = tree.get_clade_at_rank(2, 'species')
-print(f"Total unique species in Bacteria: {len(bacteria_species):,}")
+entero_species = tree.get_clade_at_rank(543, "species")
+print(f"Total species in Enterobacteriaceae: {len(entero_species):,}")
 ```
 
-### 4. Batch LCA & Distance (Batching)
-For large-scale comparisons, avoid Python loops and use the vectorized batch methods.
+### 4. Batch LCA & Distance
+For large-scale comparisons, avoid Python loops and use the vectorized batch methods. Lists, tuples, 1D integer NumPy arrays, and non-null integer Polars `Series` are all accepted.
 
 ```python
 import numpy as np
 
-# Resolve 100,000 LCA pairs in ~10-20ms
-ids1 = np.random.choice(tree._index_to_id, 100000)
-ids2 = np.random.choice(tree._index_to_id, 100000)
+# Resolve 100,000 LCA pairs in ~75 ms
+rng = np.random.default_rng(42)
+ids1 = rng.choice(tree.tax_ids, size=100_000)
+ids2 = rng.choice(tree.tax_ids, size=100_000)
 
 lcas = tree.get_lca_batch(ids1, ids2)
 dists = tree.get_distance_batch(ids1, ids2)
 ```
 
 ### 5. Annotating a Table
-A common use case: turning a column of TaxIDs into a full taxonomic table with lineage information. `joltax` uses **Polars** for efficient mass annotation.
+Turning a column of TaxIDs into a full taxonomic table uses **Polars** for fast mass annotation.
 
-Starting in version 0.2.0, all output columns are prefixed with `t_` (e.g., `t_phylum`, `t_scientific_name`) to avoid collisions when joining with your own data. The input TaxID column is renamed to `t_id`.
+All output columns are prefixed with `t_` (e.g., `t_phylum`, `t_scientific_name`) to avoid collisions during joins. The `t_id` column is always `pl.Int64` so it joins seamlessly with standard Polars DataFrames without `int32` overflow.
 
-#### Macro Groups (v0.4.0)
-Starting in version 0.4.0, the `annotate()` method includes a `t_macro_group` column. This provides a coarse-grained classification useful for quick visualization and plotting of metagenomics data.
+#### Macro Groups & Root Types
+`annotate()` includes `t_macro_group` (coarse-grained classification useful for plotting metagenomics datasets) and `t_root` (`"cellular"`, `"acellular"`, or `null`):
 
-The groups are assigned based on major clades:
 - **Bacteria**
 - **Archaea**
-- **Viruses** (including satellites)
+- **Viruses**
 - **Fungi**
 - **Metazoa**
 - **Viridiplantae**
-- **Protists** (Any Eukaryote that is not Fungi, Metazoa, or Viridiplantae)
-- **Other** (Root, unclassified sequences, etc.)
+- **Protists** (any Eukaryote outside Fungi, Metazoa, and Viridiplantae, excluding the eukaryotic taxonomic trunk)
+- **Other** (root, cellular organisms, eukaryotic trunk nodes like *Opisthokonta*, unclassified entries, etc.)
+
+Major clade anchors are discovered by `(scientific_name, rank)` rather than hardcoded NCBI TaxIDs, so official NCBI, merged NCBI+GTDB, and standalone sequential-ID GTDB dumps all work identically without TaxID collisions or genus-level homonyms.
 
 ```python
-# List of 1,000,000 TaxIDs
 import numpy as np
-tax_ids = np.random.choice(tree._index_to_id, 1000000)
+import polars as pl
 
-# Mass annotation (under 1 second)
-# Returns columns: ['t_id', 't_macro_group', 't_root', 't_domain', ..., 't_scientific_name', 't_common_name', 't_rank']
+# Annotate 1,000,000 TaxIDs in under 1 second
+tax_ids = np.random.default_rng(42).choice(tree.tax_ids, size=1_000_000)
 df = tree.annotate(tax_ids)
 
-# Save to Parquet or CSV using Polars
-df.write_parquet("annotated_results.parquet")
+# Or annotate a Polars Series directly and join cleanly on Int64 t_id
+my_table = pl.DataFrame({"tax_id": [9606, 562], "reads": [120, 450]})
+annotated = my_table.join(
+    tree.annotate(my_table["tax_id"]),
+    left_on="tax_id",
+    right_on="t_id",
+)
 ```
 
-### 6. Chaining Operations (Advanced Querying)
-Because `joltax` methods are designed to return standardized types (lists of integers and Polars DataFrames), you can chain operations for complex queries in a single line.
+### 6. Chaining Operations
+Because `joltax` methods return standardized Python lists and Polars DataFrames, you can chain operations cleanly:
 
 ```python
-# Example: Get a full taxonomic table for every genus within the Bacteria clade (TaxID: 2)
-# and immediately filter for those with 't_family' starting with 'Entero'
 (
-    tree.annotate(tree.get_clade_at_rank(2, 'genus'))
+    tree.annotate(tree.get_clade_at_rank(2, "genus"))
     .filter(pl.col("t_family").str.starts_with("Entero"))
     .write_csv("entero_genera.csv")
 )
 ```
-This pattern is efficient: it avoids Python loops and uses the library's internal vectorized lookups for the entire list at once.
-
----
 
 ### 7. Error Handling (Strict vs. Safe Mode)
-By default, `joltax` operates in **Strict Mode** (`strict=True`). 
+By default, `joltax` operates in **Strict Mode** (`strict=True`).
 
-#### 7.1 `TaxIDNotFoundError`
-If you request metadata or a relationship for a TaxID that does not exist in the tree, it will raise a `TaxIDNotFoundError`.
+#### `TaxIDNotFoundError`
+Raised when a queried TaxID is not present in the tree and `strict=True`.
 
-#### 7.2 `TaxonomyIntegrityError`
-During the `build_from_dmp` phase, `joltax` performs strict validation. If it detects cycles, orphaned nodes, or multiple canonical ranks in a single lineage, it will raise a `TaxonomyIntegrityError`.
+#### `TaxonomyIntegrityError`
+Raised during `build_from_dmp()` or `load()` when structural invariants fail (missing or non-self-parented root, orphan parents, duplicate TaxIDs, cycles, negative or `> int32_max` TaxIDs, `> 255` distinct ranks, duplicate canonical ranks in a lineage, or corrupt cache arrays).
 
-To handle missing IDs gracefully during queries (e.g., when processing old datasets with deprecated TaxIDs), you can use **Safe Mode** (`strict=False`).
+#### Safe Mode (`strict=False`)
+To handle deprecated or missing TaxIDs gracefully, pass `strict=False`:
 
 ```python
 from joltax import TaxIDNotFoundError
 
-# 1. Default (Strict)
+# Default (Strict)
 try:
     name = tree.get_name(999999)
 except TaxIDNotFoundError:
-    print("This ID is missing from our taxonomy!")
+    print("TaxID missing from taxonomy!")
 
-# 2. Safe Mode (Standardized Defaults)
-name = tree.get_name(999999, strict=False) # Returns None
-lineage = tree.get_lineage(999999, strict=False) # Returns []
-lca = tree.get_lca(562, 999999, strict=False) # Returns None
+# Safe Mode (Standardized Defaults)
+name = tree.get_name(999999, strict=False)          # None
+lineage = tree.get_lineage(999999, strict=False)    # []
+lca = tree.get_lca(562, 999999, strict=False)       # None
+lcas = tree.get_lca_batch([562, 999999], [561, 2], strict=False)  # array([561, -1])
+df = tree.annotate([562, 999999], strict=False)     # All metadata columns are null for 999999
 ```
 
-**Note:** `strict=True` only triggers if the **TaxID itself is missing**. If the TaxID is valid but a specific attribute (like a common name) is not recorded, `joltax` will return `None` without raising an error.
+**Note:** `strict=True` only triggers when the **TaxID itself is missing**. A valid TaxID without a GenBank common name returns `None` from `get_common_name()` without raising an error.
 
 ---
 
 ## API Reference
 
-### Initialization & Persistence
+### Initialization, Persistence & Introspection
 
-#### `JolTree(tax_dir=None, nodes=None, names=None)`
-Make a JolTree.
+- **`JolTree(tax_dir=None, nodes=None, names=None)`**: Build a tree from `.dmp` files or initialize an empty tree.
+- **`build_from_dmp(nodes: str, names: str) -> None`**: Parse and validate `.dmp` files, atomically replacing internal state.
+- **`save(directory: str) -> None`**: Save binary cache (`.npy`, `names.ipc`, `canonical_maps/*.npy`, atomic `metadata.json`).
+- **`JolTree.load(directory: str) -> JolTree`**: Load and integrity-check a binary cache (requires cache version `>= 0.6.0`).
+- **`len(tree)` / `tax_id in tree` / `repr(tree)`**: Standard Python container size, membership check, and summary string.
+- **`tree.tax_ids -> np.ndarray`**: Read-only sorted `int32` view of all TaxIDs in the tree.
+- **`tree.top_rank -> str`**: Active top canonical rank (`'domain'` or `'superkingdom'`).
+- **`tree.available_ranks -> List[str]`**: Sorted copy of all rank strings present in the tree.
+- **`tree.summary -> Dict[str, Any]`**: Provenance and structural summary dictionary.
+- **`tree.prepare_lca() -> None`**: Pre-compute the binary-lifting table used by LCA and distance methods.
 
-#### `get_name(tax_id: int, strict: bool = True) -> Optional[str]`
-Returns the scientific name of the given TaxID. Raises `TaxIDNotFoundError` if ID is missing and `strict=True`.
+### Queries & Mass Operations
 
-#### `get_common_name(tax_id: int, strict: bool = True) -> Optional[str]`
-Returns the GenBank common name, if available. Returns `None` for valid TaxIDs without a common name (no error).
-
-#### `get_rank(tax_id: int, strict: bool = True) -> Optional[str]`
-Returns the taxonomic rank (e.g., `'species'`, `'genus'`) for the given TaxID.
-
-#### `get_lineage(tax_id: int, strict: bool = True) -> List[int]`
-Returns the full path from the root (ID: 1) to the given TaxID.
-
-#### `get_clade(tax_id: int, strict: bool = True) -> List[int]`
-Returns a list of all TaxIDs (descendants) rooted at the given node in DFS pre-order (root first).
-
-#### `get_clade_at_rank(tax_id: int, rank_name: str, strict: bool = True) -> List[int]`
-Returns all descendants of `tax_id` that belong to the specified rank in DFS pre-order.
-
-#### `get_lca(tax_id_1: int, tax_id_2: int, strict: bool = True) -> Optional[int]`
-Finds the Lowest Common Ancestor of two nodes.
-
-#### `get_lca_batch(ids1: np.ndarray, ids2: np.ndarray, strict: bool = True) -> np.ndarray`
-Vectorized batch LCA calculation. If `strict=False`, missing IDs result in `-1`.
-
-#### `get_distance(tax_id_1: int, tax_id_2: int, strict: bool = True) -> Optional[int]`
-Returns the number of edges (hops) between two nodes.
-
-#### `get_distance_batch(ids1: np.ndarray, ids2: np.ndarray, strict: bool = True) -> np.ndarray`
-Vectorized batch distance calculation. If `strict=False`, missing IDs result in `-1`.
+- **`get_name(tax_id: int, strict: bool = True) -> Optional[str]`**: Scientific name of `tax_id`.
+- **`get_common_name(tax_id: int, strict: bool = True) -> Optional[str]`**: GenBank common name, or `None` if unrecorded.
+- **`get_rank(tax_id: int, strict: bool = True) -> Optional[str]`**: Taxonomic rank name of `tax_id`.
+- **`get_lineage(tax_id: int, strict: bool = True) -> List[int]`**: Full TaxID path from root (`1`) to `tax_id`.
+- **`get_clade(tax_id: int, strict: bool = True) -> List[int]`**: All TaxIDs in the clade rooted at `tax_id` in DFS pre-order.
+- **`get_clade_at_rank(tax_id: int, rank_name: str, strict: bool = True) -> List[int]`**: All clade descendants matching `rank_name` in DFS pre-order.
+- **`get_lca(tax_id_1: int, tax_id_2: int, strict: bool = True) -> Optional[int]`**: Lowest Common Ancestor TaxID of two nodes.
+- **`get_distance(tax_id_1: int, tax_id_2: int, strict: bool = True) -> Optional[int]`**: Number of edges between two nodes.
+- **`get_lca_batch(ids1, ids2, strict: bool = True) -> np.ndarray`**: Vectorized pairwise LCA (`int32`, `-1` for missing pairs when `strict=False`).
+- **`get_distance_batch(ids1, ids2, strict: bool = True) -> np.ndarray`**: Vectorized pairwise edge distance (`int32`, `-1` for missing pairs when `strict=False`).
+- **`annotate(tax_ids, strict: bool = True) -> pl.DataFrame`**: Mass-annotate a scalar or 1D batch (`list`, `tuple`, `np.ndarray`, `pl.Series`). Returns `t_id` (`Int64`) plus `t_`-prefixed string metadata columns; missing TaxIDs under `strict=False` receive `null` across all metadata columns.
 
 ---
 
-### Mass Operations
+## The 2025 Taxonomy Standard & GTDB Support
+As of early 2025, NCBI Taxonomy shifted from `superkingdom` to `domain` and introduced `cellular root` / `acellular root` ranks.
 
-#### `annotate(tax_ids: Union[int, List[int], np.ndarray], strict: bool = True) -> polars.DataFrame`
-Produces a formatted Polars DataFrame. If `strict=False`, rows with missing TaxIDs receive `null` for `t_root`, canonical ranks, `t_scientific_name`, and `t_common_name`, `"unclassified"` for `t_rank`, and `"Other"` for `t_macro_group`.
-
----
-
-## The 2025 Taxonomy Standard
-As of early 2025, the NCBI Taxonomy has shifted away from `superkingdom` in favor of `domain` for cellular life. 
-
-`joltax` handles this by:
-1. **Auto-Detection:** During the build, it identifies which rank is used as the top level.
-2. **Mutual Exclusivity:** It enforces that a taxonomy uses either `superkingdom` OR `domain` as its top-level identifier, but not both.
-3. **Dynamic Columns:** The `annotate` output dynamically renames its first taxonomic column based on what it detected in your specific database.
+`joltax` handles pre-2025 NCBI, 2025+ NCBI, merged NCBI+GTDB, and standalone GTDB databases uniformly:
+1. **Auto-Detection & Mutual Exclusivity:** Enforces that a taxonomy uses either `superkingdom` or `domain` (not both) and names the top canonical column `t_superkingdom` or `t_domain` accordingly.
+2. **TaxID-Agnostic Clade Discovery:** Resolves macro-group and root-type anchors by `(scientific_name, rank)` (supporting both standard names and GTDB `d__` / `k__` prefixes), and infers `t_root = "cellular"` from cellular domain clades when standalone GTDB omits a `cellular organisms` node.

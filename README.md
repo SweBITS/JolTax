@@ -48,9 +48,13 @@ tree.save('taxonomy_cache')
 # Load the cache
 tree = JolTree.load('taxonomy_cache')
 
-# Annotate a list of TaxIDs with their full canonical rank lineages
-# Returns a Polars DataFrame with columns prefixed by 't_' (e.g., t_id, t_macro_group, t_root, t_phylum, t_genus)
+# Annotate a list, array, or Polars Series of TaxIDs with their full canonical rank lineages
+# Returns a Polars DataFrame with columns prefixed by 't_' (t_id as Int64, t_macro_group, t_root, t_phylum, t_genus, ...)
 df = tree.annotate([9606, 562])
+
+# Membership and size checks
+assert 562 in tree
+print(f"Loaded {len(tree):,} taxa")
 
 # Batch LCA calculation
 lcas = tree.get_lca_batch(ids1, ids2)

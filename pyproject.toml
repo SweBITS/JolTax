@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "joltax"
-version = "0.5.0"
+version = "0.6.0"
 authors = [
   { name="Daniel Svensson", email="daniel.svensson@umu.se" },
 ]
 description = "JolTax is a high-performance, vectorized taxonomy library for Python."
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 license = {text = "MIT"}
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -36,3 +36,10 @@ test = [
 
 [tool.setuptools]
 packages = ["joltax"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not slow'"
+markers = [
+    "slow: full NCBI dump, branch-parity, and external tool validation tests",
+]

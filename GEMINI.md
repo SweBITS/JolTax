@@ -13,7 +13,7 @@ This file provides the necessary context for Gemini CLI to maintain the architec
 - **Type Guards:** All public API methods MUST use explicit type guards (e.g., `isinstance(tax_id, (int, np.integer))`) to provide helpful `TypeError` messages for incorrect input types.
 - **2025 Taxonomy Support:** Must handle the `superkingdom` vs `domain` shift. Ranks are auto-detected during build and enforced as mutually exclusive.
 - **Persistence:** Use binary caches (NumPy `.npy`, Apache Arrow `.ipc`, and JSON for metadata) to avoid re-parsing `.dmp` files.
-- **Modular Package Structure:** Maintain a clean separation between the tree logic (`joltree.py`), custom exceptions (`exceptions.py`), and taxonomic constants (`constants.py`).
+- **Modular Package Structure:** Maintain a clean separation behind the `JolTree` facade (`joltree.py`): `constants.py` (schemas/anchors), `exceptions.py`, `validation.py` (strict type/array guards), `parser.py` (Polars `.dmp` ingestion & static graph validation), `indexing.py` (depths, CSR Euler Tour, canonical maps, binary lifting), `classification.py` (rank-guarded macro groups & root types), and `storage.py` (atomic binary cache I/O & load validation).
 - **Join-Safe API:** All methods returning DataFrames for mass annotation (e.g., `annotate`) MUST prefix taxonomic columns with `t_` and use `t_id` for TaxIDs to avoid name collisions during joins.
 - **Taxonomy Integrity:** The `build_from_dmp` process should include explicit validation checks for tree integrity (e.g., detecting cycles, orphaned nodes, or multiple canonical ranks in a single lineage) to ensure downstream calculations (like NCA) remain reliable.
 
@@ -28,7 +28,8 @@ This file provides the necessary context for Gemini CLI to maintain the architec
 - [x] Provenance metadata (build time, source files, versioning).
 - [x] Comprehensive test suite in `tests/` using **pytest**.
 - [x] User documentation in `README.md` and `USAGE.md`.
-- [x] **VERSION 0.3.0 RELEASED:** Added `t_root` (cellular/acellular) and `t_common_name` columns to annotation output.
+- [x] **VERSION 0.5.0 RELEASED:** Hardened core tree, $O(k)$ Euler clade slicing, JSON metadata, dropped `search_name`.
+- [x] **VERSION 0.6.0 REFACTOR:** Full modularization behind a lean `JolTree` facade, ~3.3x faster Polars/CSR/pointer-doubling builds, TaxID-agnostic `(name, rank)` clade anchors, `Int64` `t_id` & all-null `strict=False` semantics, strict bool/float/int64 input validation, `pl.Series`/container ergonomics (`len`, `in`, `tax_ids`, `prepare_lca`), consolidated `names.ipc` + atomic/validated cache I/O, and modular gap-free pytest + external (`taxonkit`) validation.
 
 ## Pending Roadmap
 - [x] **VERSION 0.4.0 RELEASED:** Added `t_macro_group` (Bacteria/Archaea/Viruses/Fungi/Metazoa/Viridiplantae/Protists/Other) to annotation output.
@@ -38,5 +39,5 @@ This file provides the necessary context for Gemini CLI to maintain the architec
 
 ## Technical Environment
 - **Root Directory:** `/home/daniel/devel/JolTax`
-- **Primary Module:** `joltax/joltree.py`
-- **Dependencies:** `numpy`, `polars`
+- **Package Modules:** `joltax/` (`joltree.py`, `parser.py`, `indexing.py`, `classification.py`, `storage.py`, `validation.py`, `constants.py`, `exceptions.py`)
+- **Dependencies:** `numpy`, `polars` (Python >=3.10)
