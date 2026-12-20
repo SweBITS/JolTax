@@ -152,7 +152,9 @@ By default, `joltax` operates in **Strict Mode** (`strict=True`).
 Raised when a queried TaxID is not present in the tree and `strict=True`.
 
 #### `TaxonomyIntegrityError`
-Raised during `build_from_dmp()` or `load()` when structural invariants fail (missing or non-self-parented root, orphan parents, duplicate TaxIDs, cycles, negative or `> int32_max` TaxIDs, `> 255` distinct ranks, duplicate canonical ranks in a lineage, or corrupt cache arrays).
+Raised during `build_from_dmp()` or `load()` when structural invariants fail (missing or non-self-parented root, orphan parents, duplicate TaxIDs, cycles, negative or `> int32_max` TaxIDs, `> 255` distinct ranks, duplicate or inverted canonical ranks in a lineage, or corrupt cache arrays).
+
+Non-fatal mismatches between `nodes.dmp` and `names.dmp` (nodes missing a scientific name—assigned `Unknown_<tax_id>`—duplicate name rows, or stray TaxIDs absent from `nodes.dmp`) are surfaced via summary `WARNING` logs under the `joltax.parser` logger.
 
 #### Safe Mode (`strict=False`)
 To handle deprecated or missing TaxIDs gracefully, pass `strict=False`:

@@ -32,7 +32,7 @@ conda install -c bioconda joltax
 pip install joltax
 ```
 
-Requires: `numpy`, `polars`.
+Requires: Python `>=3.10`, `numpy`, `polars`.
 
 ## Quick Start
 
