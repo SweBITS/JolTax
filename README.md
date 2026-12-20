@@ -11,14 +11,14 @@
 
 **A vectorized taxonomy library for Python.**
 
-JolTax is a tool for working with large taxonomies like NCBI or GTDB. It stores the entire tree in contiguous NumPy arrays, enabling fast (like a *jolt*) traversals, clade queries, and mass annotation of datasets using Polars.
+JolTax is built for working with full-scale taxonomies like NCBI and GTDB (2M+ nodes). It stores the entire tree in contiguous NumPy arrays and Arrow string columns, enabling fast (like a *jolt*) clade queries, batch LCA/distance calculations, and million-row table annotation with Polars.
 
 ## Key Features
-- **Clade Queries:** Instantly identify all descendants of a TaxID in DFS pre-order.
-- **Annotate:** Instantly return a Polars dataframe with the complete canonical taxonomy (for any number of TaxIDs), for easy annotation of your own datasets. 
-- **Batch Processing:** Get Lowest Common Ancestor (LCA) and node-to-node distances for thousands of TaxID pairs at once.
-- **Array-Based Core:** Uses NumPy operations for property lookups and tree traversals.
-- **Pre-build:** Build and save (cache) your taxonomies for instant loading later.
+- **Million-Row Annotation:** Annotate 1,000,000 TaxIDs into a join-safe Polars DataFrame (`t_`-prefixed columns, `Int64` `t_id`) in under 1 second.
+- **High-Throughput Batch LCA & Distance:** Compute Lowest Common Ancestor (LCA) and edge distances for hundreds of thousands of TaxID pairs in tens of milliseconds (~75 ms for 100k pairs) via transposed binary lifting.
+- **O(k) Clade Queries:** Slice all descendants of a TaxID (or all descendants at a given rank) directly in DFS pre-order in milliseconds using an Euler Tour index.
+- **Fast Build & Instant Reload:** Build a full ~2.4M-node taxonomy in ~5 seconds, save a compact binary cache, and reload it in ~25 milliseconds.
+- **NCBI 2025 & GTDB Ready:** Automatically handles `domain` vs. `superkingdom`, cellular/acellular root types, and TaxID-agnostic macro-group classification across NCBI, GTDB, and merged databases.
 
 ## Installation
 
@@ -37,28 +37,41 @@ Requires: Python `>=3.10`, `numpy`, `polars`.
 ## Quick Start
 
 ```python
+import numpy as np
 from joltax import JolTree
 
-# Build from NCBI DMP files (dir where names.dmp and nodes.dmp are)
-tree = JolTree('/path/to/ncbi/taxonomy/')
+# Build from NCBI/GTDB DMP files (directory containing nodes.dmp and names.dmp)
+tree = JolTree("/path/to/taxonomy/")
 
-# Save a binary cache in dir "taxonomy_cache" for instant loading later
-tree.save('taxonomy_cache')
-
-# Load the cache
-tree = JolTree.load('taxonomy_cache')
-
-# Annotate a list, array, or Polars Series of TaxIDs with their full canonical rank lineages
-# Returns a Polars DataFrame with columns prefixed by 't_' (t_id as Int64, t_macro_group, t_root, t_phylum, t_genus, ...)
-df = tree.annotate([9606, 562])
+# Save a binary cache and reload in ~25 ms
+tree.save("taxonomy_cache")
+tree = JolTree.load("taxonomy_cache")
 
 # Membership and size checks
-assert 562 in tree
+assert 9606 in tree
 print(f"Loaded {len(tree):,} taxa")
 
-# Batch LCA calculation
+# Annotate scalars, lists, NumPy arrays, or Polars Series (1M rows in < 1 s)
+df = tree.annotate([9606, 562, 4932, 2697049])
+
+# Batch LCA & distance across 100,000 TaxID pairs (~75 ms)
+rng = np.random.default_rng(42)
+ids1 = rng.choice(tree.tax_ids, size=100_000)
+ids2 = rng.choice(tree.tax_ids, size=100_000)
 lcas = tree.get_lca_batch(ids1, ids2)
+dists = tree.get_distance_batch(ids1, ids2)
 ```
+
+### Example `annotate()` Output
+
+`tree.annotate([9606, 562, 4932, 2697049])` produces a Polars DataFrame with join-safe `t_`-prefixed columns (shown abbreviated for readability; all 8 canonical ranks `t_domain`..`t_species` are included):
+
+| `t_id` (`i64`) | `t_macro_group` | `t_root` | `t_domain` | `t_kingdom` | `t_phylum` | `t_genus` | `t_species` | `t_scientific_name` | `t_common_name` | `t_rank` |
+| ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `9606` | Metazoa | cellular | Eukaryota | Metazoa | Chordata | Homo | Homo sapiens | Homo sapiens | human | species |
+| `562` | Bacteria | cellular | Bacteria | `null` | Pseudomonadota | Escherichia | Escherichia coli | Escherichia coli | `null` | species |
+| `4932` | Fungi | cellular | Eukaryota | Fungi | Ascomycota | Saccharomyces | Saccharomyces cerevisiae | Saccharomyces cerevisiae | brewer's yeast | species |
+| `2697049` | Viruses | acellular | `null` | Orthornavirae | Pisuviricota | Betacoronavirus | Betacoronavirus pandemicum | Severe acute respiratory syndrome coronavirus 2 | `null` | no rank |
 
 ## Documentation
 

@@ -84,12 +84,12 @@ print(f"Total species in Enterobacteriaceae: {len(entero_species):,}")
 ```
 
 ### 4. Batch LCA & Distance
-For large-scale comparisons, avoid Python loops and use the vectorized batch methods. Lists, tuples, 1D integer NumPy arrays, and non-null integer Polars `Series` are all accepted.
+For large-scale comparisons (tens of thousands to millions of pairs), avoid Python loops and use the vectorized batch methods. Lists, tuples, 1D integer NumPy arrays, and non-null integer Polars `Series` are all accepted. On a full 2.4M-node taxonomy, 100,000 pairs resolve in ~75 ms (~1.3M pairs/second).
 
 ```python
 import numpy as np
 
-# Resolve 100,000 LCA pairs in ~75 ms
+# Resolve 100,000 LCA and distance pairs in ~75 ms each
 rng = np.random.default_rng(42)
 ids1 = rng.choice(tree.tax_ids, size=100_000)
 ids2 = rng.choice(tree.tax_ids, size=100_000)
@@ -121,18 +121,27 @@ Major clade anchors are discovered by `(scientific_name, rank)` rather than hard
 import numpy as np
 import polars as pl
 
-# Annotate 1,000,000 TaxIDs in under 1 second
+# Mass annotation: 1,000,000 TaxIDs in < 1 second (~780 ms on a 2.4M-node tree)
 tax_ids = np.random.default_rng(42).choice(tree.tax_ids, size=1_000_000)
 df = tree.annotate(tax_ids)
 
 # Or annotate a Polars Series directly and join cleanly on Int64 t_id
-my_table = pl.DataFrame({"tax_id": [9606, 562], "reads": [120, 450]})
+my_table = pl.DataFrame({"tax_id": [9606, 562, 4932, 2697049], "reads": [120, 450, 85, 310]})
 annotated = my_table.join(
     tree.annotate(my_table["tax_id"]),
     left_on="tax_id",
     right_on="t_id",
 )
 ```
+
+Example output for `tree.annotate([9606, 562, 4932, 2697049])` (`t_class`, `t_order`, and `t_family` omitted below for width):
+
+| `t_id` (`i64`) | `t_macro_group` | `t_root` | `t_domain` | `t_kingdom` | `t_phylum` | `t_genus` | `t_species` | `t_scientific_name` | `t_common_name` | `t_rank` |
+| ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `9606` | Metazoa | cellular | Eukaryota | Metazoa | Chordata | Homo | Homo sapiens | Homo sapiens | human | species |
+| `562` | Bacteria | cellular | Bacteria | `null` | Pseudomonadota | Escherichia | Escherichia coli | Escherichia coli | `null` | species |
+| `4932` | Fungi | cellular | Eukaryota | Fungi | Ascomycota | Saccharomyces | Saccharomyces cerevisiae | Saccharomyces cerevisiae | brewer's yeast | species |
+| `2697049` | Viruses | acellular | `null` | Orthornavirae | Pisuviricota | Betacoronavirus | Betacoronavirus pandemicum | Severe acute respiratory syndrome coronavirus 2 | `null` | no rank |
 
 ### 6. Chaining Operations
 Because `joltax` methods return standardized Python lists and Polars DataFrames, you can chain operations cleanly:
