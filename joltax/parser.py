@@ -7,7 +7,7 @@ dense 0-based internal indexing.
 
 from dataclasses import dataclass
 import logging
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import numpy as np
 import polars as pl
@@ -43,6 +43,29 @@ class ParsedTaxonomy:
     common_names: pl.Series
 
 
+def _count_leading_blank_lines(path: str) -> Optional[int]:
+    """Counts leading empty/whitespace-only lines before the first data row.
+
+    Skipping leading blank lines via ``skip_lines`` ensures Polars infers the
+    pipe-delimited column count from the first real record in both Polars 1.x
+    and Polars 2.x.
+
+    Args:
+        path : Filesystem path to a ``.dmp`` file.
+
+    Returns:
+        Number of leading blank lines, or ``None`` if the file contains no
+        non-blank lines at all.
+    """
+    skipped = 0
+    with open(path, "r", encoding="utf-8") as handle:
+        for line in handle:
+            if line.strip():
+                return skipped
+            skipped += 1
+    return None
+
+
 def parse_nodes_dmp(nodes_path: str) -> pl.DataFrame:
     """Parses ``nodes.dmp`` into a validated 3-column Polars DataFrame.
 
@@ -61,19 +84,23 @@ def parse_nodes_dmp(nodes_path: str) -> pl.DataFrame:
         TaxonomyIntegrityError : If the file is empty or contains malformed rows.
     """
     logger.info("Parsing nodes from %s...", nodes_path)
+    leading_blanks = _count_leading_blank_lines(nodes_path)
+    if leading_blanks is None:
+        raise TaxonomyIntegrityError(
+            f"Taxonomy node file is empty (TaxID {ROOT_TAX_ID} root is missing): {nodes_path}"
+        )
+
     try:
+        # infer_schema_length=0 forces all columns to pl.String without depending
+        # on Polars 1.x (column_1..) vs Polars 2.x (column_0..) default names.
         raw = pl.read_csv(
             nodes_path,
             separator="|",
             has_header=False,
             quote_char=None,
+            skip_lines=leading_blanks,
             columns=[0, 1, 2],
-            new_columns=["tax_id_raw", "parent_id_raw", "rank_raw"],
-            schema_overrides={
-                "column_1": pl.String,
-                "column_2": pl.String,
-                "column_3": pl.String,
-            },
+            infer_schema_length=0,
             null_values=[],
             truncate_ragged_lines=True,
             encoding="utf8",
@@ -86,16 +113,18 @@ def parse_nodes_dmp(nodes_path: str) -> pl.DataFrame:
         pl.exceptions.ColumnNotFoundError,
         pl.exceptions.OutOfBoundsError,
         pl.exceptions.ComputeError,
+        pl.exceptions.SchemaError,
     ) as exc:
         raise TaxonomyIntegrityError(
             f"Malformed nodes.dmp file (expected at least 3 pipe-delimited columns): {nodes_path}"
         ) from exc
 
     # Strip surrounding tabs/spaces and drop purely empty lines.
+    col0, col1, col2 = raw.columns
     stripped = raw.select(
-        pl.col("tax_id_raw").str.strip_chars().alias("tax_id_str"),
-        pl.col("parent_id_raw").str.strip_chars().alias("parent_id_str"),
-        pl.col("rank_raw").str.strip_chars().alias("rank"),
+        pl.col(col0).str.strip_chars().alias("tax_id_str"),
+        pl.col(col1).str.strip_chars().alias("parent_id_str"),
+        pl.col(col2).str.strip_chars().alias("rank"),
     )
     non_blank = stripped.filter(
         ~(
@@ -161,19 +190,19 @@ def parse_names_dmp(names_path: str) -> Tuple[pl.DataFrame, pl.DataFrame]:
         schema={"tax_id": pl.Int32, "common_name": pl.String}
     )
 
+    leading_blanks = _count_leading_blank_lines(names_path)
+    if leading_blanks is None:
+        return empty_sci, empty_com
+
     try:
         raw = pl.read_csv(
             names_path,
             separator="|",
             has_header=False,
             quote_char=None,
+            skip_lines=leading_blanks,
             columns=[0, 1, 3],
-            new_columns=["tax_id_raw", "name_raw", "name_type_raw"],
-            schema_overrides={
-                "column_1": pl.String,
-                "column_2": pl.String,
-                "column_4": pl.String,
-            },
+            infer_schema_length=0,
             null_values=[],
             truncate_ragged_lines=True,
             encoding="utf8",
@@ -184,15 +213,17 @@ def parse_names_dmp(names_path: str) -> Tuple[pl.DataFrame, pl.DataFrame]:
         pl.exceptions.ColumnNotFoundError,
         pl.exceptions.OutOfBoundsError,
         pl.exceptions.ComputeError,
+        pl.exceptions.SchemaError,
     ) as exc:
         raise TaxonomyIntegrityError(
             f"Malformed names.dmp file (expected at least 4 pipe-delimited columns): {names_path}"
         ) from exc
 
+    col0, col1, col3 = raw.columns
     stripped = raw.select(
-        pl.col("tax_id_raw").str.strip_chars().alias("tax_id_str"),
-        pl.col("name_raw").str.strip_chars().alias("name"),
-        pl.col("name_type_raw").str.strip_chars().alias("name_type"),
+        pl.col(col0).str.strip_chars().alias("tax_id_str"),
+        pl.col(col1).str.strip_chars().alias("name"),
+        pl.col(col3).str.strip_chars().alias("name_type"),
     )
     non_blank = stripped.filter(
         ~(
