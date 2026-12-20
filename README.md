@@ -18,6 +18,7 @@ JolTax is built for working with full-scale taxonomies like NCBI and GTDB (2M+ n
 - **High-Throughput Batch LCA & Distance:** Compute Lowest Common Ancestor (LCA) and edge distances for hundreds of thousands of TaxID pairs in tens of milliseconds (~75 ms for 100k pairs) via transposed binary lifting.
 - **O(k) Clade Queries & O(1) Membership:** Slice all descendants of a TaxID in DFS pre-order in milliseconds, or test clade membership across 1,000,000 rows (`is_descendant_batch`) without materializing the clade.
 - **Fast Build & Instant Reload:** Build a full ~2.4M-node taxonomy in ~5 seconds, save a compact binary cache, and reload it in ~25 milliseconds.
+- **Lightweight CLI with Tab-Completion:** Annotate or clade-filter `.tsv`, `.csv`, `.parquet`, and `.gz` tables directly from the terminal (`joltax build`, `annotate`, `clade`, `filter`, `info`, `completion`) with zero extra dependencies.
 - **NCBI 2025 & GTDB Ready:** Automatically handles `domain` vs. `superkingdom`, cellular/acellular root types, and TaxID-agnostic macro-group classification across NCBI, GTDB, and merged databases.
 
 ## Installation
@@ -73,6 +74,28 @@ dists = tree.get_distance_batch(ids1, ids2)
 | `4932` | Fungi | cellular | Eukaryota | Fungi | Ascomycota | Saccharomyces | Saccharomyces cerevisiae | Saccharomyces cerevisiae | brewer's yeast | species |
 | `2697049` | Viruses | acellular | `null` | Orthornavirae | Pisuviricota | Betacoronavirus | Betacoronavirus pandemicum | Severe acute respiratory syndrome coronavirus 2 | `null` | no rank |
 
+## Command-Line Interface
+
+JolTax ships with a zero-dependency `joltax` CLI (also runnable as `python -m joltax`) supporting `.tsv`, `.csv`, `.parquet`, `.gz`, and Unix stdin/stdout pipes:
+
+```bash
+# Build a binary cache once and point JOLTAX_CACHE to it
+joltax build /path/to/taxonomy/ -o taxonomy_cache/
+export JOLTAX_CACHE=taxonomy_cache/
+
+# Annotate a gzipped TSV table (prepends t_* columns by default)
+joltax annotate counts.tsv.gz --allow-missing -o annotated.tsv.gz
+
+# Filter a table to a clade (or --invert to remove host/viral hits)
+joltax filter 33154 counts.tsv.gz --allow-missing -o opisthokonta.tsv.gz
+
+# List or annotate all species in a clade
+joltax clade 543 --rank species --annotate
+
+# Enable shell tab-completion (bash, zsh, or fish)
+joltax completion bash --install
+```
+
 ## Documentation
 
-For a detailed API reference and a step-by-step guide, see [USAGE.md](https://github.com/SweBiTS/JolTax/blob/main/USAGE.md).
+For a detailed API reference, CLI guide, and step-by-step examples, see [USAGE.md](https://github.com/SweBiTS/JolTax/blob/main/USAGE.md).

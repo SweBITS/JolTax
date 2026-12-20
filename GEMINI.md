@@ -37,5 +37,5 @@ This file provides the necessary context for Gemini CLI to maintain the architec
 
 ## Technical Environment
 - **Root Directory:** `/home/daniel/devel/JolTax`
-- **Package Modules:** `joltax/` (`joltree.py`, `parser.py`, `indexing.py`, `classification.py`, `storage.py`, `validation.py`, `constants.py`, `exceptions.py`)
+- **Package Modules:** `joltax/` (`joltree.py`, `parser.py`, `indexing.py`, `classification.py`, `storage.py`, `validation.py`, `constants.py`, `exceptions.py`, `cli.py`, `completion.py`, `__main__.py`)
 - **Dependencies:** `numpy`, `polars` (Python >=3.10)

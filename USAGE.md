@@ -5,8 +5,9 @@ This guide provides a deep dive into the `joltax` package, its core algorithms, 
 ## Table of Contents
 1. [Core Concepts](#core-concepts)
 2. [Workflow: How-To Guide](#workflow-how-to-guide)
-3. [API Reference](#api-reference)
-4. [The 2025 Taxonomy Standard & GTDB Support](#the-2025-taxonomy-standard--gtdb-support)
+3. [Command-Line Interface (CLI)](#command-line-interface-cli)
+4. [API Reference](#api-reference)
+5. [The 2025 Taxonomy Standard & GTDB Support](#the-2025-taxonomy-standard--gtdb-support)
 
 ---
 
@@ -191,6 +192,84 @@ df = tree.annotate([562, 999999], strict=False)     # All metadata columns are n
 ```
 
 **Note:** `strict=True` only triggers when the **TaxID itself is missing**. A valid TaxID without a GenBank common name returns `None` from `get_common_name()` without raising an error.
+
+---
+
+## Command-Line Interface (CLI)
+
+JolTax provides a lightweight, zero-dependency `joltax` CLI (also invokable via `python -m joltax`). All progress logs go to `stderr` so `stdout` remains cleanly pipeable.
+
+### Setting the Taxonomy Source
+All query subcommands (`info`, `annotate`, `clade`, `filter`) resolve the taxonomy in this order:
+1. `-c` / `--cache <dir>` (prebuilt binary cache—loads in ~25 ms)
+2. `--tax-dir <dir>` (one-off build from `nodes.dmp` + `names.dmp`)
+3. `JOLTAX_CACHE` environment variable (recommended for daily terminal work)
+
+### Subcommands
+
+#### `joltax build` & `joltax info`
+```bash
+# Build from a directory containing nodes.dmp and names.dmp (or pass --nodes / --names)
+joltax build /path/to/taxonomy/ -o ncbi_cache/
+export JOLTAX_CACHE=ncbi_cache/
+
+# Inspect cache provenance, node count, top_rank, and available ranks
+joltax info --ranks
+joltax info --json
+```
+
+#### `joltax annotate`
+Annotates positional TaxIDs, piped TaxID lists, or `.tsv` / `.csv` / `.parquet` tables (with automatic `.gz` read/write support).
+
+- **Column resolution (`--col`):** Accepts a column name or a 1-based column index (`--col 1`). If omitted on a multi-column table, auto-detects `t_id`, `tax_id`, or `taxid` (case-insensitively).
+- **Layout:** By default prepends `[<taxid_col>, t_macro_group .. t_rank, <remaining input cols>]` (replacing any pre-existing colliding `t_*` metadata columns). Pass `--append` to place `t_*` at the right end, or `--annotations-only` to emit only the 14 `t_*` columns.
+- **Missing TaxIDs:** Strict by default (exits with status `1` on unknown IDs, matching the Python API). Pass `--allow-missing` (or `--no-strict`) to emit `null` metadata for missing IDs such as Kraken TaxID `0`.
+
+```bash
+# Annotate a gzipped TSV table and write gzipped TSV output
+joltax annotate counts.tsv.gz --allow-missing -o annotated.tsv.gz
+
+# Annotate positional TaxIDs directly to stdout (TSV)
+joltax annotate 9606 562 4932 2697049
+
+# Pipe directly from `joltax clade`
+joltax clade 561 | joltax annotate -
+```
+
+#### `joltax clade`
+Lists all TaxIDs in a clade in DFS pre-order (or an annotated table with `--annotate`):
+
+```bash
+joltax clade 543 --rank species
+joltax clade 543 --rank genus --annotate -o entero_genera.tsv
+```
+
+#### `joltax filter`
+Filters a `.tsv` / `.csv` / `.parquet` / `.gz` table (or plain TaxID stream) by $O(1)$ Euler-interval clade membership:
+
+```bash
+# Keep only Opisthokonta rows (TaxID 33154)
+joltax filter 33154 counts.tsv.gz --allow-missing -o opisthokonta.tsv.gz
+
+# Remove all human (9606) rows using --invert
+joltax filter 9606 counts.tsv.gz --invert --allow-missing -o no_human.tsv.gz
+
+# Keep strict descendants only (excluding the ancestor TaxID itself)
+joltax filter 543 counts.tsv.gz --exclusive --allow-missing -o entero_children.tsv.gz
+```
+
+#### `joltax completion` (Shell Tab-Completion)
+Prints or installs static shell tab-completion scripts for `bash`, `zsh`, or `fish` (zero Python startup latency on `<TAB>`):
+
+```bash
+# Install to your standard user completion directory
+joltax completion bash --install   # ~/.local/share/bash-completion/completions/joltax
+joltax completion zsh --install    # ~/.zfunc/_joltax
+joltax completion fish --install   # ~/.config/fish/completions/joltax.fish
+
+# Or evaluate directly in your current shell session
+eval "$(joltax completion bash)"
+```
 
 ---
 

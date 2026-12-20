@@ -29,6 +29,9 @@ test = [
     "pytest>=7.0.0",
 ]
 
+[project.scripts]
+joltax = "joltax.cli:main"
+
 [project.urls]
 "Homepage" = "https://github.com/SweBiTS/JolTax"
 "Bug Tracker" = "https://github.com/SweBiTS/JolTax/issues"
