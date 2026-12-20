@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="bgGrad" cx="50%" cy="40%" r="64%">
+      <stop offset="0%" stop-color="#131E38"/>
+      <stop offset="65%" stop-color="#0B1221"/>
+      <stop offset="100%" stop-color="#070C17"/>
+    </radialGradient>
+
+    <linearGradient id="jolGrad" x1="0" y1="84" x2="0" y2="230" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFE066"/>
+      <stop offset="50%" stop-color="#FFC107"/>
+      <stop offset="100%" stop-color="#FFA000"/>
+    </linearGradient>
+
+    <linearGradient id="boltGrad" x1="820" y1="100" x2="732" y2="368" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF099"/>
+      <stop offset="35%" stop-color="#FFD54F"/>
+      <stop offset="75%" stop-color="#FFB300"/>
+      <stop offset="100%" stop-color="#FF9800"/>
+    </linearGradient>
+
+    <linearGradient id="cladeGoldGrad" x1="0" y1="368" x2="0" y2="610" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF099"/>
+      <stop offset="35%" stop-color="#FFD54F"/>
+      <stop offset="75%" stop-color="#FFB300"/>
+      <stop offset="100%" stop-color="#FF8F00"/>
+    </linearGradient>
+
+    <linearGradient id="treeBlueGrad" x1="0" y1="280" x2="0" y2="610" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#26C6DA"/>
+      <stop offset="45%" stop-color="#1E88E5"/>
+      <stop offset="100%" stop-color="#2979FF"/>
+    </linearGradient>
+
+    <linearGradient id="stemGrad" x1="0" y1="222" x2="0" y2="282" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="40%" stop-color="#9BEBF5"/>
+      <stop offset="100%" stop-color="#26C6DA"/>
+    </linearGradient>
+
+    <filter id="goldGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="7.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <filter id="boltGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="6" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <radialGradient id="strikeHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFE066" stop-opacity="0.58"/>
+      <stop offset="45%" stop-color="#FFB300" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FFB300" stop-opacity="0"/>
+    </radialGradient>
+
+    <mask id="xKnockout">
+      <rect x="0" y="0" width="1024" height="1024" fill="#FFFFFF"/>
+      <polygon points="806,114 838,100 764,240 812,240 732.0,368.0 762,262 716,262" fill="#000000" stroke="#000000" stroke-width="13" stroke-linejoin="miter"/>
+    </mask>
+  </defs>
+
+  <circle cx="512" cy="512" r="492" fill="url(#bgGrad)" stroke="#22355C" stroke-width="6"/>
+
+  <g transform="translate(32.56, 172.00) scale(0.9220)">
+    <text x="187" y="226" font-family="Inter, sans-serif" font-weight="700" font-size="192" letter-spacing="14">
+      <tspan fill="url(#jolGrad)">Jol</tspan><tspan fill="#FFFFFF">Ta</tspan>
+    </text>
+
+    <polygon points="736,127 765,127 831,225 802,225" fill="#FFFFFF" mask="url(#xKnockout)"/>
+    <path d="M 541.5,222.0 L 570.5,222.0 C 570.5,244.0 561.5,262.0 561.5,280.0 L 550.5,280.0 C 550.5,262.0 541.5,244.0 541.5,222.0 Z" fill="url(#stemGrad)"/>
+    <circle cx="732.0" cy="368.0" r="88" fill="url(#strikeHalo)"/>
+    <polygon points="806,114 838,100 764,240 812,240 732.0,368.0 762,262 716,262" fill="url(#boltGrad)" filter="url(#boltGlow)"/>
+
+    <g>
+      <line x1="556" y1="280" x2="346" y2="368" stroke="url(#treeBlueGrad)" stroke-width="11" stroke-linecap="round"/>
+      <line x1="556" y1="280" x2="732" y2="368" stroke="url(#treeBlueGrad)" stroke-width="11" stroke-linecap="round"/>
+      <line x1="346" y1="368" x2="244" y2="444" stroke="url(#treeBlueGrad)" stroke-width="11" stroke-linecap="round"/>
+      <line x1="346" y1="368" x2="439" y2="492" stroke="url(#treeBlueGrad)" stroke-width="11" stroke-linecap="round"/>
+      <line x1="244" y1="444" x2="166" y2="594" stroke="url(#treeBlueGrad)" stroke-width="11" stroke-linecap="round"/>
+      <line x1="244" y1="444" x2="283" y2="518" stroke="url(#treeBlueGrad)" stroke-width="11" stroke-linecap="round"/>
+      <line x1="283" y1="518" x2="244" y2="594" stroke="url(#treeBlueGrad)" stroke-width="11" stroke-linecap="round"/>
+      <line x1="283" y1="518" x2="322" y2="594" stroke="url(#treeBlueGrad)" stroke-width="11" stroke-linecap="round"/>
+      <line x1="439" y1="492" x2="400" y2="594" stroke="url(#treeBlueGrad)" stroke-width="11" stroke-linecap="round"/>
+      <line x1="439" y1="492" x2="478" y2="594" stroke="url(#treeBlueGrad)" stroke-width="11" stroke-linecap="round"/>
+      <circle cx="556" cy="280" r="6.5" fill="#26C6DA"/>
+      <circle cx="346" cy="368" r="6.5" fill="#26C6DA"/>
+      <circle cx="244" cy="444" r="6.5" fill="#26C6DA"/>
+      <circle cx="283" cy="518" r="6.5" fill="#26C6DA"/>
+      <circle cx="439" cy="492" r="6.5" fill="#26C6DA"/>
+      <circle cx="166" cy="594" r="14.5" fill="#2979FF"/>
+      <circle cx="244" cy="594" r="14.5" fill="#2979FF"/>
+      <circle cx="322" cy="594" r="14.5" fill="#2979FF"/>
+      <circle cx="400" cy="594" r="14.5" fill="#2979FF"/>
+      <circle cx="478" cy="594" r="14.5" fill="#2979FF"/>
+    </g>
+    <g filter="url(#goldGlow)">
+      <line x1="732" y1="368" x2="615" y2="492" stroke="url(#cladeGoldGrad)" stroke-width="12" stroke-linecap="round"/>
+      <line x1="732" y1="368" x2="810" y2="444" stroke="url(#cladeGoldGrad)" stroke-width="12" stroke-linecap="round"/>
+      <line x1="615" y1="492" x2="576" y2="594" stroke="url(#cladeGoldGrad)" stroke-width="12" stroke-linecap="round"/>
+      <line x1="615" y1="492" x2="654" y2="594" stroke="url(#cladeGoldGrad)" stroke-width="12" stroke-linecap="round"/>
+      <line x1="810" y1="444" x2="732" y2="594" stroke="url(#cladeGoldGrad)" stroke-width="12" stroke-linecap="round"/>
+      <line x1="810" y1="444" x2="849" y2="518" stroke="url(#cladeGoldGrad)" stroke-width="12" stroke-linecap="round"/>
+      <line x1="849" y1="518" x2="810" y2="594" stroke="url(#cladeGoldGrad)" stroke-width="12" stroke-linecap="round"/>
+      <line x1="849" y1="518" x2="888" y2="594" stroke="url(#cladeGoldGrad)" stroke-width="12" stroke-linecap="round"/>
+      <circle cx="732" cy="368" r="8" fill="#FFE066"/>
+      <circle cx="615" cy="492" r="8" fill="#FFE066"/>
+      <circle cx="810" cy="444" r="8" fill="#FFE066"/>
+      <circle cx="849" cy="518" r="8" fill="#FFE066"/>
+      <circle cx="576" cy="594" r="15.5" fill="#FFD54F"/>
+      <circle cx="654" cy="594" r="15.5" fill="#FFD54F"/>
+      <circle cx="732" cy="594" r="15.5" fill="#FFD54F"/>
+      <circle cx="810" cy="594" r="15.5" fill="#FFD54F"/>
+      <circle cx="888" cy="594" r="15.5" fill="#FFD54F"/>
+      <circle cx="732.0" cy="368.0" r="13.5" fill="#FFFBE6"/>
+    </g>
+  </g>
+</svg>
