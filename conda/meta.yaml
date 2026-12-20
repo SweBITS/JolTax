@@ -6,7 +6,7 @@ package:
 
 source:
   url: https://pypi.org/packages/source/j/joltax/joltax-{{ version }}.tar.gz
-  sha256: REPLACE_WITH_SHA256_AFTER_PYPI_RELEASE
+  sha256: e73e33f13ab475cd2ee12b7a7006ae641215b60d3d0faf9d4c2d9161fd063f52
 
 build:
   noarch: python
