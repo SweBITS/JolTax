@@ -16,7 +16,7 @@ JolTax is built for working with full-scale taxonomies like NCBI and GTDB (2M+ n
 ## Key Features
 - **Million-Row Annotation:** Annotate 1,000,000 TaxIDs into a join-safe Polars DataFrame (`t_`-prefixed columns, `Int64` `t_id`) in under 1 second.
 - **High-Throughput Batch LCA & Distance:** Compute Lowest Common Ancestor (LCA) and edge distances for hundreds of thousands of TaxID pairs in tens of milliseconds (~75 ms for 100k pairs) via transposed binary lifting.
-- **O(k) Clade Queries:** Slice all descendants of a TaxID (or all descendants at a given rank) directly in DFS pre-order in milliseconds using an Euler Tour index.
+- **O(k) Clade Queries & O(1) Membership:** Slice all descendants of a TaxID in DFS pre-order in milliseconds, or test clade membership across 1,000,000 rows (`is_descendant_batch`) without materializing the clade.
 - **Fast Build & Instant Reload:** Build a full ~2.4M-node taxonomy in ~5 seconds, save a compact binary cache, and reload it in ~25 milliseconds.
 - **NCBI 2025 & GTDB Ready:** Automatically handles `domain` vs. `superkingdom`, cellular/acellular root types, and TaxID-agnostic macro-group classification across NCBI, GTDB, and merged databases.
 

@@ -33,9 +33,7 @@ This file provides the necessary context for Gemini CLI to maintain the architec
 
 ## Pending Roadmap
 - [x] **VERSION 0.4.0 RELEASED:** Added `t_macro_group` (Bacteria/Archaea/Viruses/Fungi/Metazoa/Viridiplantae/Protists/Other) to annotation output.
-- [ ] **Viral Realm as Domain Alias:** Explore aliasing the viral `realm` rank to the `domain` (or `superkingdom`) rank in `_build_canonical_maps`. Because NCBI describes these two ranks as equivalent for viral taxonomy, projecting `realm` into the `t_domain` column would unify cellular and acellular top-level classifications without altering the underlying tree schema.
-- [ ] **Abundance-Weighted DFS Sort:** Implement a `sort_by_weight(tax_ids, weights, cumulative=False)` method. This should perform a hyper-vectorized Pre-order Traversal of the active subtree.
-    - *Context:* The `cumulative` flag determines how weights are propagated. If `True`, weights are treated as pre-aggregated clade values (e.g., Kraken `clade` mode). If `False`, the method must bubble up weights from the leaf-most nodes to their ancestors via summation (e.g., Kraken `taxon`/`canonical` modes). This ensures related clades cluster together in a natural, abundance-prioritized tree layout.
+- [x] **O(1) Clade Membership:** Added `is_descendant` and `is_descendant_batch` using Euler Tour intervals (inclusive/exclusive, scalar broadcast + paired batch).
 
 ## Technical Environment
 - **Root Directory:** `/home/daniel/devel/JolTax`

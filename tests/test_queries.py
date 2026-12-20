@@ -117,6 +117,101 @@ def test_clade_isolation_dfs_preorder_and_rank_filtering(branching_tree: JolTree
     assert branching_tree.get_clade_at_rank(999999, "species", strict=False) == []
 
 
+def test_is_descendant_scalar_and_batch(branching_tree: JolTree) -> None:
+    """Verify O(1) Euler-interval clade membership (inclusive/exclusive, broadcast/paired, strict/safe)."""
+    # Scalar checks: inclusive vs strict descent, siblings, cross-domain, root
+    assert branching_tree.is_descendant(562, 543) is True
+    assert branching_tree.is_descendant(562, 2) is True
+    assert branching_tree.is_descendant(562, 1) is True
+    assert branching_tree.is_descendant(562, 562, inclusive=True) is True
+    assert branching_tree.is_descendant(562, 562, inclusive=False) is False
+    assert branching_tree.is_descendant(562, 543, inclusive=False) is True
+    assert branching_tree.is_descendant(543, 562) is False   # Reversed direction
+    assert branching_tree.is_descendant(562, 590) is False   # Sibling genus
+    assert branching_tree.is_descendant(562, 2759) is False  # Other domain
+    assert branching_tree.is_descendant(np.int64(59201), np.int32(543)) is True
+
+    # Missing IDs in either argument under strict=True vs strict=False
+    for pair in ((999999, 543), (562, 999999), (999999, 888888)):
+        with pytest.raises(TaxIDNotFoundError):
+            branching_tree.is_descendant(*pair)
+        assert branching_tree.is_descendant(*pair, strict=False) is False
+
+    # Broadcast batch mode must match get_clade() membership across every node in the tree
+    all_ids = branching_tree.tax_ids
+    for ancestor in (1, 131567, 2, 543, 33154, 2759, 10239, 562):
+        clade_set = set(branching_tree.get_clade(ancestor))
+        expected_inc = np.array([int(tid) in clade_set for tid in all_ids], dtype=bool)
+        expected_exc = np.array(
+            [int(tid) in clade_set and int(tid) != ancestor for tid in all_ids], dtype=bool
+        )
+        assert np.array_equal(branching_tree.is_descendant_batch(all_ids, ancestor), expected_inc)
+        assert np.array_equal(
+            branching_tree.is_descendant_batch(all_ids, ancestor, inclusive=False), expected_exc
+        )
+
+    # All supported container types (list, tuple, int32/int64 ndarray, Polars Series)
+    sample = [562, 543, 590, 9606, 2697049]
+    exp_entero = np.array([True, True, True, False, False], dtype=bool)
+    for container in (
+        lambda xs: xs,
+        tuple,
+        lambda xs: np.array(xs, dtype=np.int32),
+        lambda xs: np.array(xs, dtype=np.int64),
+        lambda xs: pl.Series("t_id", xs, dtype=pl.Int64),
+        lambda xs: pl.Series("t_id", xs, dtype=pl.Int32),
+    ):
+        mask = branching_tree.is_descendant_batch(container(sample), 543)
+        assert mask.dtype == np.bool_
+        assert np.array_equal(mask, exp_entero)
+
+    # Paired element-wise ancestor batch (inclusive & exclusive)
+    paired_ancs = [543, 543, 543, 33154, 2759]
+    assert np.array_equal(
+        branching_tree.is_descendant_batch(sample, paired_ancs, inclusive=True),
+        [True, True, True, True, False],
+    )
+    assert np.array_equal(
+        branching_tree.is_descendant_batch(sample, paired_ancs, inclusive=False),
+        [True, False, True, True, False],
+    )
+
+    # Empty batch with valid vs missing scalar ancestor
+    assert np.array_equal(branching_tree.is_descendant_batch([], 543), np.array([], dtype=bool))
+    assert np.array_equal(branching_tree.is_descendant_batch([], []), np.array([], dtype=bool))
+    with pytest.raises(TaxIDNotFoundError):
+        branching_tree.is_descendant_batch([], 999999, strict=True)
+    assert np.array_equal(
+        branching_tree.is_descendant_batch([], 999999, strict=False), np.array([], dtype=bool)
+    )
+
+    # Missing IDs and int64 wraparound trap (2^32 + 562) under strict vs safe mode
+    wraparound_id = (1 << 32) + 562
+    for bad_nodes, bad_anc in (
+        ([562, 999999], 543),
+        ([562, 561], 999999),
+        ([wraparound_id], 543),
+        ([562, 9606], [543, 999999]),
+    ):
+        with pytest.raises(TaxIDNotFoundError):
+            branching_tree.is_descendant_batch(bad_nodes, bad_anc, strict=True)
+
+    assert np.array_equal(
+        branching_tree.is_descendant_batch(
+            np.array([562, 999999, -5, wraparound_id], dtype=np.int64), 543, strict=False
+        ),
+        [True, False, False, False],
+    )
+    assert np.array_equal(
+        branching_tree.is_descendant_batch([562, 9606], 999999, strict=False),
+        [False, False],
+    )
+    assert np.array_equal(
+        branching_tree.is_descendant_batch([562, 9606], [543, 999999], strict=False),
+        [True, False],
+    )
+
+
 # ------------------------------------------------------------------
 # LCA & Distance (Scalar & Vectorized Batch)
 # ------------------------------------------------------------------
@@ -222,6 +317,10 @@ def test_single_node_and_empty_tree_queries(tmp_path: Path, empty_tree: JolTree)
     assert np.array_equal(single.get_distance_batch([1], [1]), [0])
     assert single.get_clade(1) == [1]
     assert single.get_lineage(1) == [1]
+    assert single.is_descendant(1, 1, inclusive=True) is True
+    assert single.is_descendant(1, 1, inclusive=False) is False
+    assert np.array_equal(single.is_descendant_batch([1], 1), [True])
+    assert np.array_equal(single.is_descendant_batch([1], 1, inclusive=False), [False])
 
     assert len(empty_tree) == 0
     assert 1 not in empty_tree
@@ -230,6 +329,9 @@ def test_single_node_and_empty_tree_queries(tmp_path: Path, empty_tree: JolTree)
     assert empty_tree.get_name(1, strict=False) is None
     assert empty_tree.get_clade(1, strict=False) == []
     assert empty_tree.get_lca(1, 1, strict=False) is None
+    assert empty_tree.is_descendant(1, 1, strict=False) is False
     assert len(empty_tree.get_lca_batch([], [])) == 0
     assert np.array_equal(empty_tree.get_lca_batch([1], [1], strict=False), [-1])
     assert np.array_equal(empty_tree.get_distance_batch([1], [1], strict=False), [-1])
+    assert np.array_equal(empty_tree.is_descendant_batch([1], 1, strict=False), [False])
+    assert np.array_equal(empty_tree.is_descendant_batch([1], [1], strict=False), [False])

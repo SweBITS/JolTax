@@ -35,6 +35,8 @@ from .indexing import (
     compute_depths,
     find_lca_index,
     find_lca_indices_batch,
+    is_descendant_index,
+    is_descendant_indices_batch,
     lookup_index,
     lookup_indices,
 )
@@ -570,6 +572,53 @@ class JolTree:
         matching_indices = clade_indices[self._ranks[clade_indices] == target_rank_code]
         return self._index_to_id[matching_indices].tolist()
 
+    def is_descendant(
+        self,
+        tax_id: TaxIDInput,
+        ancestor_id: TaxIDInput,
+        strict: bool = True,
+        inclusive: bool = True,
+    ) -> bool:
+        """Checks in O(1) whether ``tax_id`` belongs to the clade rooted at ``ancestor_id``.
+
+        Uses pre-computed Euler Tour entry/exit timestamps directly without
+        walking lineages or materializing clade lists.
+
+        Args:
+            tax_id      : Candidate descendant TaxID.
+            ancestor_id : Root TaxID of the target clade.
+            strict      : If True, raise :class:`TaxIDNotFoundError` when either
+                          TaxID is absent; if False, return ``False``.
+            inclusive   : If True (default), ``tax_id == ancestor_id`` returns
+                          ``True`` (matching :meth:`get_clade` membership). If
+                          False, requires ``tax_id`` to be a proper descendant.
+
+        Returns:
+            True if ``tax_id`` is a descendant of ``ancestor_id``, False otherwise.
+
+        Raises:
+            TypeError          : If either TaxID is not an integer (or is a boolean).
+            TaxIDNotFoundError : If either TaxID is absent and ``strict=True``.
+        """
+        # Validate both argument types before raising TaxIDNotFoundError so invalid
+        # types always fail with TypeError consistently with get_lca/get_distance.
+        validated_node = validate_tax_id(tax_id, param_name="tax_id")
+        validated_anc = validate_tax_id(ancestor_id, param_name="ancestor_id")
+        node_idx = lookup_index(self._index_to_id, validated_node)
+        anc_idx = lookup_index(self._index_to_id, validated_anc)
+
+        if node_idx == -1 or anc_idx == -1:
+            if strict:
+                missing = validated_node if node_idx == -1 else validated_anc
+                raise TaxIDNotFoundError(
+                    f"TaxID {missing} not found in taxonomy tree."
+                )
+            return False
+
+        return is_descendant_index(
+            node_idx, anc_idx, self._entry_times, self._exit_times, inclusive=inclusive
+        )
+
     def get_lca(
         self, tax_id_1: TaxIDInput, tax_id_2: TaxIDInput, strict: bool = True
     ) -> Optional[int]:
@@ -720,6 +769,97 @@ class JolTree:
                 - 2 * self._depths[valid_lca]
             )
         return distances
+
+    def is_descendant_batch(
+        self,
+        tax_ids: TaxIDBatchInput,
+        ancestor_id: Union[TaxIDInput, TaxIDBatchInput],
+        strict: bool = True,
+        inclusive: bool = True,
+    ) -> np.ndarray:
+        """Vectorized O(1)-per-node clade membership check for a batch of TaxIDs.
+
+        Tests each TaxID in ``tax_ids`` against either a single scalar
+        ``ancestor_id`` (broadcast across all queries—ideal for filtering large
+        tables to an arbitrary clade) or a same-length 1D batch of ancestor IDs.
+
+        Args:
+            tax_ids     : Sequence, 1D NumPy array, or Polars Series of candidate
+                          descendant TaxIDs.
+            ancestor_id : Either a single ancestor TaxID (broadcast) or a
+                          same-length sequence, 1D NumPy array, or Polars Series
+                          of ancestor TaxIDs.
+            strict      : If True, raise :class:`TaxIDNotFoundError` if any TaxID
+                          in ``tax_ids`` or ``ancestor_id`` is absent; if False,
+                          missing entries evaluate to ``False``.
+            inclusive   : If True (default), a node counts as a descendant of
+                          itself (matching :meth:`get_clade` membership). If
+                          False, requires strict descent.
+
+        Returns:
+            A 1D boolean NumPy array of length ``len(tax_ids)``.
+
+        Raises:
+            TypeError          : If ``tax_ids`` or ``ancestor_id`` has an invalid
+                                 container or non-integer/null element type.
+            ValueError         : If array inputs are not 1D or paired batch inputs
+                                 have different lengths.
+            OverflowError      : If an integer exceeds the signed 64-bit range.
+            TaxIDNotFoundError : If any TaxID is absent and ``strict=True``.
+        """
+        node_arr = coerce_tax_id_array(tax_ids, "tax_ids")
+        node_indices = lookup_indices(self._index_to_id, node_arr)
+
+        if is_valid_int_scalar(ancestor_id):
+            anc_idx = self._resolve_scalar_index(
+                ancestor_id, strict=strict, param_name="ancestor_id"
+            )
+            if strict:
+                missing_nodes = node_arr[node_indices == -1]
+                if len(missing_nodes) > 0:
+                    raise TaxIDNotFoundError(
+                        f"TaxID {int(missing_nodes[0])} (and possibly others) "
+                        "not found in taxonomy tree."
+                    )
+            return is_descendant_indices_batch(
+                node_indices,
+                anc_idx,
+                self._entry_times,
+                self._exit_times,
+                inclusive=inclusive,
+            )
+
+        if not isinstance(ancestor_id, (list, tuple, np.ndarray, pl.Series)):
+            raise TypeError(
+                "ancestor_id must be an integer, list, tuple, 1D numpy array, or Polars Series, "
+                f"got {type(ancestor_id).__name__}"
+            )
+
+        anc_arr = coerce_tax_id_array(ancestor_id, "ancestor_id")
+        if node_arr.shape != anc_arr.shape:
+            raise ValueError(
+                f"Input arrays must have the same shape, got {node_arr.shape} and {anc_arr.shape}."
+            )
+        anc_indices = lookup_indices(self._index_to_id, anc_arr)
+
+        if strict:
+            missing_nodes = node_arr[node_indices == -1]
+            missing_ancs = anc_arr[anc_indices == -1]
+            if len(missing_nodes) > 0 or len(missing_ancs) > 0:
+                first_missing = int(
+                    missing_nodes[0] if len(missing_nodes) > 0 else missing_ancs[0]
+                )
+                raise TaxIDNotFoundError(
+                    f"TaxID {first_missing} (and possibly others) not found in taxonomy tree."
+                )
+
+        return is_descendant_indices_batch(
+            node_indices,
+            anc_indices,
+            self._entry_times,
+            self._exit_times,
+            inclusive=inclusive,
+        )
 
     def annotate(
         self,

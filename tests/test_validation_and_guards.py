@@ -42,6 +42,10 @@ def test_scalar_type_guards_all_methods(branching_tree: JolTree, bad_id: object)
         branching_tree.get_distance(bad_id, 561)  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         branching_tree.get_distance(561, bad_id)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        branching_tree.is_descendant(bad_id, 543)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        branching_tree.is_descendant(562, bad_id)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("bad_rank", [123, None, ["species"], True])
@@ -88,17 +92,23 @@ def test_batch_and_annotate_type_guards(branching_tree: JolTree, bad_batch: obje
         branching_tree.get_distance_batch(bad_batch, [561, 2])  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         branching_tree.get_distance_batch([561, 2], bad_batch)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        branching_tree.is_descendant_batch(bad_batch, 543)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        branching_tree.is_descendant_batch([561, 2], bad_batch)  # type: ignore[arg-type]
 
 
 def test_batch_rejects_scalar_int_and_invalid_shapes_and_int64_overflow(
     branching_tree: JolTree,
 ) -> None:
     """Verify batch methods reject bare ints, 2D arrays, mismatched shapes, and >int64 values."""
-    # Bare scalar int rejected by batch LCA/distance (only annotate allows scalars)
+    # Bare scalar int rejected as first arg to batch methods (only annotate & ancestor_id allow scalars)
     with pytest.raises(TypeError):
         branching_tree.get_lca_batch(562, [561])  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         branching_tree.get_distance_batch([561], 562)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        branching_tree.is_descendant_batch(562, 543)  # type: ignore[arg-type]
 
     # Multidimensional / 0D arrays rejected with ValueError
     arr_2d = np.array([[562, 561]], dtype=np.int32)
@@ -111,12 +121,18 @@ def test_batch_rejects_scalar_int_and_invalid_shapes_and_int64_overflow(
         branching_tree.get_lca_batch(arr_2d, arr_2d)
     with pytest.raises(ValueError, match="1D"):
         branching_tree.get_distance_batch(arr_2d, arr_2d)
+    with pytest.raises(ValueError, match="1D"):
+        branching_tree.is_descendant_batch(arr_2d, 543)
+    with pytest.raises(ValueError, match="1D"):
+        branching_tree.is_descendant_batch([562, 561], arr_2d)
 
     # Mismatched shapes rejected with ValueError
     with pytest.raises(ValueError, match="same shape"):
         branching_tree.get_lca_batch([562, 561], [562])
     with pytest.raises(ValueError, match="same shape"):
         branching_tree.get_distance_batch([562, 561], [562])
+    with pytest.raises(ValueError, match="same shape"):
+        branching_tree.is_descendant_batch([562, 561], [543])
 
     # Values exceeding signed 64-bit integer range raise OverflowError cleanly
     huge_int = 1 << 80

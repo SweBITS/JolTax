@@ -166,6 +166,16 @@ def test_full_dump_against_pure_python_reference(full_ncbi_tree: JolTree) -> Non
         got_species = full_ncbi_tree.get_clade_at_rank(root_tid, "species")
         assert len(got_species) == len(ref_species) and set(got_species) == ref_species
 
+        # Cross-check O(1) is_descendant & is_descendant_batch against BFS clade set
+        got_mask = full_ncbi_tree.is_descendant_batch(sample_ids, root_tid)
+        exp_mask = np.array([tid in ref_set for tid in sample_ids], dtype=bool)
+        assert np.array_equal(got_mask, exp_mask)
+        got_strict_mask = full_ncbi_tree.is_descendant_batch(sample_ids, root_tid, inclusive=False)
+        exp_strict_mask = np.array([tid in ref_set and tid != root_tid for tid in sample_ids], dtype=bool)
+        assert np.array_equal(got_strict_mask, exp_strict_mask)
+        for tid in sample_ids[:50]:
+            assert full_ncbi_tree.is_descendant(tid, root_tid) is (tid in ref_set)
+
 
 @pytest.mark.slow
 def test_full_dump_against_taxonkit(full_ncbi_tree: JolTree) -> None:

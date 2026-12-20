@@ -81,6 +81,11 @@ print(f"Total nodes in Enterobacteriaceae: {len(entero_nodes):,}")
 # 2. Get only the TaxIDs of rank "species" within that clade
 entero_species = tree.get_clade_at_rank(543, "species")
 print(f"Total species in Enterobacteriaceae: {len(entero_species):,}")
+
+# 3. O(1) clade membership test (filter any table to an arbitrary or non-canonical clade)
+assert tree.is_descendant(562, 543)  # True (inclusive=True by default)
+mask = tree.is_descendant_batch(df["t_id"], 33154, strict=False)  # Opisthokonta mask
+opisthokonta_df = df.filter(mask)
 ```
 
 ### 4. Batch LCA & Distance
@@ -212,6 +217,8 @@ df = tree.annotate([562, 999999], strict=False)     # All metadata columns are n
 - **`get_lineage(tax_id: int, strict: bool = True) -> List[int]`**: Full TaxID path from root (`1`) to `tax_id`.
 - **`get_clade(tax_id: int, strict: bool = True) -> List[int]`**: All TaxIDs in the clade rooted at `tax_id` in DFS pre-order.
 - **`get_clade_at_rank(tax_id: int, rank_name: str, strict: bool = True) -> List[int]`**: All clade descendants matching `rank_name` in DFS pre-order.
+- **`is_descendant(tax_id: int, ancestor_id: int, strict: bool = True, inclusive: bool = True) -> bool`**: O(1) Euler-interval check for whether `tax_id` belongs to the clade rooted at `ancestor_id` (`False` if missing when `strict=False`).
+- **`is_descendant_batch(tax_ids, ancestor_id, strict: bool = True, inclusive: bool = True) -> np.ndarray`**: Vectorized boolean clade-membership mask against either a single broadcast `ancestor_id` or a paired 1D batch of ancestor IDs (`False` for missing entries when `strict=False`).
 - **`get_lca(tax_id_1: int, tax_id_2: int, strict: bool = True) -> Optional[int]`**: Lowest Common Ancestor TaxID of two nodes.
 - **`get_distance(tax_id_1: int, tax_id_2: int, strict: bool = True) -> Optional[int]`**: Number of edges between two nodes.
 - **`get_lca_batch(ids1, ids2, strict: bool = True) -> np.ndarray`**: Vectorized pairwise LCA (`int32`, `-1` for missing pairs when `strict=False`).

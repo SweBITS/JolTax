@@ -543,3 +543,93 @@ def find_lca_indices_batch(
 
     lca_indices[~valid_mask] = -1
     return lca_indices
+
+
+def is_descendant_index(
+    node_idx: int,
+    ancestor_idx: int,
+    entry_times: np.ndarray,
+    exit_times: np.ndarray,
+    *,
+    inclusive: bool = True,
+) -> bool:
+    """Checks in O(1) whether ``node_idx`` lies inside the Euler Tour clade of ``ancestor_idx``.
+
+    Because DFS pre-order entry timestamps are unique per node, a node ``v`` is
+    a descendant of ``u`` iff ``entry[u] <= entry[v] <= exit[u]`` (or strictly
+    ``entry[u] < entry[v] <= exit[u]`` when ``inclusive=False``).
+
+    Args:
+        node_idx     : Valid dense internal index of the candidate descendant.
+        ancestor_idx : Valid dense internal index of the candidate ancestor.
+        entry_times  : 1D ``int32`` Euler Tour entry timestamp array.
+        exit_times   : 1D ``int32`` Euler Tour exit timestamp array.
+        inclusive    : If True, a node counts as a descendant of itself.
+
+    Returns:
+        True if ``node_idx`` belongs to the clade rooted at ``ancestor_idx``,
+        False otherwise.
+    """
+    node_entry = int(entry_times[node_idx])
+    anc_entry = int(entry_times[ancestor_idx])
+    anc_exit = int(exit_times[ancestor_idx])
+    if inclusive:
+        return anc_entry <= node_entry <= anc_exit
+    return anc_entry < node_entry <= anc_exit
+
+
+def is_descendant_indices_batch(
+    node_indices: np.ndarray,
+    ancestor_indices: int | np.ndarray,
+    entry_times: np.ndarray,
+    exit_times: np.ndarray,
+    *,
+    inclusive: bool = True,
+) -> np.ndarray:
+    """Vectorized O(1)-per-node clade membership test using Euler Tour intervals.
+
+    Supports both a single scalar ``ancestor_indices`` (broadcast across all
+    ``node_indices``) and a 1D array of ``ancestor_indices`` paired element-wise
+    with ``node_indices``. Any entry where either index is ``-1`` yields False.
+
+    Args:
+        node_indices     : 1D ``int32`` array of candidate descendant indices (``-1`` = missing).
+        ancestor_indices : Either a single internal ancestor index (``-1`` = missing)
+                           or a same-length 1D ``int32`` array of ancestor indices.
+        entry_times      : 1D ``int32`` Euler Tour entry timestamp array.
+        exit_times       : 1D ``int32`` Euler Tour exit timestamp array.
+        inclusive        : If True, a node counts as a descendant of itself.
+
+    Returns:
+        A 1D boolean NumPy array of length ``len(node_indices)``.
+    """
+    num_queries = len(node_indices)
+    if num_queries == 0:
+        return np.array([], dtype=bool)
+
+    result = np.zeros(num_queries, dtype=bool)
+    if isinstance(ancestor_indices, int):
+        if ancestor_indices == -1:
+            return result
+        valid_mask = node_indices != -1
+        if not np.any(valid_mask):
+            return result
+        anc_entry = int(entry_times[ancestor_indices])
+        anc_exit = int(exit_times[ancestor_indices])
+        node_entries = entry_times[node_indices[valid_mask]]
+        # Integer timestamps let us express strict > as >= (anc_entry + 1).
+        lower_bound = anc_entry if inclusive else anc_entry + 1
+        result[valid_mask] = (node_entries >= lower_bound) & (node_entries <= anc_exit)
+        return result
+
+    valid_mask = (node_indices != -1) & (ancestor_indices != -1)
+    if not np.any(valid_mask):
+        return result
+    node_entries = entry_times[node_indices[valid_mask]]
+    anc_entries = entry_times[ancestor_indices[valid_mask]]
+    anc_exits = exit_times[ancestor_indices[valid_mask]]
+    if inclusive:
+        result[valid_mask] = (node_entries >= anc_entries) & (node_entries <= anc_exits)
+    else:
+        result[valid_mask] = (node_entries > anc_entries) & (node_entries <= anc_exits)
+    return result
