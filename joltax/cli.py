@@ -23,6 +23,7 @@ import io
 import json
 import logging
 import os
+from pathlib import Path
 import sys
 import time
 from typing import List, Optional, Sequence, Tuple
@@ -66,13 +67,25 @@ def _configure_logging(verbose: bool) -> None:
     pkg_logger.setLevel(logging.INFO if verbose else logging.WARNING)
 
 
+def get_default_cache_dir() -> Path:
+    """Returns the default user cache directory (``$XDG_CACHE_HOME/joltax`` or ``~/.cache/joltax``).
+
+    Returns:
+        :class:`pathlib.Path` pointing to the default binary cache directory.
+    """
+    xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
+    base = Path(xdg_cache) if xdg_cache else (Path.home() / ".cache")
+    return base / "joltax"
+
+
 def _load_tree(args: argparse.Namespace) -> JolTree:
-    """Loads a :class:`JolTree` from ``--cache``, ``--tax-dir``, or ``JOLTAX_CACHE``.
+    """Loads a :class:`JolTree` from ``--cache``, ``--tax-dir``, ``JOLTAX_CACHE``, or default cache.
 
     Resolution priority:
     1. Explicit ``-c`` / ``--cache``
     2. Explicit ``--tax-dir`` (one-off build from ``nodes.dmp`` + ``names.dmp``)
     3. ``JOLTAX_CACHE`` environment variable
+    4. Default user cache (``$XDG_CACHE_HOME/joltax`` or ``~/.cache/joltax``)
 
     Args:
         args : Parsed CLI arguments containing ``cache`` and ``tax_dir``.
@@ -82,7 +95,7 @@ def _load_tree(args: argparse.Namespace) -> JolTree:
 
     Raises:
         _CLIUsageError : If both ``--cache`` and ``--tax-dir`` are passed, or
-                         if no taxonomy source is configured.
+                         if no taxonomy source is configured/built.
     """
     if args.cache and args.tax_dir:
         raise _CLIUsageError("Specify either --cache or --tax-dir, not both.")
@@ -97,9 +110,14 @@ def _load_tree(args: argparse.Namespace) -> JolTree:
     if env_cache:
         return JolTree.load(env_cache)
 
+    default_cache = get_default_cache_dir()
+    if (default_cache / "metadata.json").exists():
+        return JolTree.load(str(default_cache))
+
     raise _CLIUsageError(
-        f"No taxonomy source specified. Pass -c/--cache, --tax-dir, "
-        f"or set the {DEFAULT_CACHE_ENV} environment variable."
+        f"No taxonomy cache found (checked ${DEFAULT_CACHE_ENV} and default '{default_cache}'). "
+        "Run 'joltax build <tax_dir>' to populate the default cache, pass -c/--cache or --tax-dir, "
+        f"or set {DEFAULT_CACHE_ENV}."
     )
 
 
@@ -394,17 +412,18 @@ def _cmd_build(args: argparse.Namespace) -> int:
             "or both --nodes and --names."
         )
 
+    output_dir = args.output if args.output is not None else str(get_default_cache_dir())
     t0 = time.perf_counter()
     if args.tax_dir:
         tree = JolTree(tax_dir=args.tax_dir)
     else:
         tree = JolTree(nodes=args.nodes, names=args.names)
-    tree.save(args.output)
+    tree.save(output_dir)
     elapsed = time.perf_counter() - t0
 
     summary = tree.summary
     print(
-        f"Built and saved cache to {args.output} in {elapsed:.2f}s "
+        f"Built and saved cache to {output_dir} in {elapsed:.2f}s "
         f"({summary['node_count']:,} nodes, top_rank={summary['top_rank']!r}, "
         f"max_depth={summary['max_depth']}, ranks={summary['ranks_present']})."
     )
@@ -607,7 +626,10 @@ def _add_taxonomy_source_args(parser: argparse.ArgumentParser) -> None:
         "-c",
         "--cache",
         metavar="DIR",
-        help=f"Path to a binary JolTax cache directory (defaults to ${DEFAULT_CACHE_ENV}).",
+        help=(
+            f"Path to a binary JolTax cache directory "
+            f"(defaults to ${DEFAULT_CACHE_ENV} or ~/.cache/joltax)."
+        ),
     )
     parser.add_argument(
         "--tax-dir",
@@ -670,9 +692,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument(
         "-o",
         "--output",
-        required=True,
         metavar="CACHE_DIR",
-        help="Output directory for the saved binary cache.",
+        help="Output directory for the saved binary cache (defaults to ~/.cache/joltax).",
     )
     p_build.set_defaults(handler=_cmd_build)
 

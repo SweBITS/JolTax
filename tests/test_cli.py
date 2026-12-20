@@ -114,10 +114,11 @@ def test_cli_build_and_info_text_and_json(
 
 
 def test_cli_version_and_missing_command_or_source(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify --version, missing subcommand, and missing cache source return clean exit codes."""
+    """Verify --version, missing subcommand, default XDG cache fallback, and missing cache error."""
     monkeypatch.delenv(DEFAULT_CACHE_ENV, raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "empty_xdg"))
 
     with pytest.raises(SystemExit) as exc_info:
         main(["--version"])
@@ -128,9 +129,31 @@ def test_cli_version_and_missing_command_or_source(
     assert main([]) == 2
     capsys.readouterr()
 
-    # No --cache / --tax-dir / JOLTAX_CACHE -> usage exit code 2
+    # No --cache / --tax-dir / JOLTAX_CACHE / default cache -> usage exit code 2
     assert main(["info"]) == 2
-    assert "No taxonomy source specified" in capsys.readouterr().err
+    assert "No taxonomy cache found" in capsys.readouterr().err
+
+
+def test_cli_default_xdg_cache_build_and_fallback(
+    cli_env: dict, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify `joltax build <tax_dir>` defaults to $XDG_CACHE_HOME/joltax and queries find it automatically."""
+    monkeypatch.delenv(DEFAULT_CACHE_ENV, raising=False)
+    xdg_dir = tmp_path / "xdg_cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg_dir))
+
+    # Build with no -o writes to $XDG_CACHE_HOME/joltax
+    assert main(["build", str(cli_env["dmp_dir"])]) == 0
+    assert (xdg_dir / "joltax" / "metadata.json").exists()
+    capsys.readouterr()
+
+    # Subsequent commands work with zero flags and no JOLTAX_CACHE env var
+    assert main(["info", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["node_count"] == 8
+
+    assert main(["annotate", "562"]) == 0
+    df = pl.read_csv(io.StringIO(capsys.readouterr().out), separator="\t")
+    assert df["t_scientific_name"].to_list() == ["Escherichia coli"]
 
 
 # ------------------------------------------------------------------
@@ -350,6 +373,22 @@ def test_cli_clade_and_filter_workflows(
     monkeypatch.setattr(sys, "stdin", io.StringIO("562\n9606\n2697049\n"))
     assert main(["filter", "-c", cache, "2759", "-"]) == 0
     assert capsys.readouterr().out.splitlines() == ["9606"]
+
+    # Multi-stage tabular pipe: filter (drop human 9606) -> annotate -
+    assert (
+        main(["filter", "-c", cache, "9606", "-i", str(table_path), "--invert", "--allow-missing"])
+        == 0
+    )
+    filtered_tsv = capsys.readouterr().out
+    monkeypatch.setattr(sys, "stdin", io.StringIO(filtered_tsv))
+    assert main(["annotate", "-c", cache, "-", "--allow-missing"]) == 0
+    piped_df = pl.read_csv(io.StringIO(capsys.readouterr().out), separator="\t")
+    assert piped_df["t_id"].to_list() == [0, 543, 562, 590, 2697049]
+    assert piped_df.columns[0] == "t_id"
+    assert piped_df.columns[1] == "t_macro_group"
+    assert piped_df.columns[-1] == "reads"
+    assert piped_df["t_scientific_name"].to_list()[0] is None
+    assert piped_df["t_scientific_name"].to_list()[2] == "Escherichia coli"
 
 
 # ------------------------------------------------------------------

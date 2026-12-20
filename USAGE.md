@@ -201,21 +201,24 @@ JolTax provides a lightweight, zero-dependency `joltax` CLI (also invokable via 
 
 ### Setting the Taxonomy Source
 All query subcommands (`info`, `annotate`, `clade`, `filter`) resolve the taxonomy in this order:
-1. `-c` / `--cache <dir>` (prebuilt binary cache—loads in ~25 ms)
+1. `-c` / `--cache <dir>` (explicit cache path—loads in ~25 ms)
 2. `--tax-dir <dir>` (one-off build from `nodes.dmp` + `names.dmp`)
-3. `JOLTAX_CACHE` environment variable (recommended for daily terminal work)
+3. `JOLTAX_CACHE` environment variable (add `export JOLTAX_CACHE=/path/to/cache` to `~/.bashrc` / `~/.zshrc` to switch defaults across databases)
+4. Default user cache directory: **`$XDG_CACHE_HOME/joltax`** (defaults to **`~/.cache/joltax`**)
 
 ### Subcommands
 
 #### `joltax build` & `joltax info`
 ```bash
-# Build from a directory containing nodes.dmp and names.dmp (or pass --nodes / --names)
-joltax build /path/to/taxonomy/ -o ncbi_cache/
-export JOLTAX_CACHE=ncbi_cache/
+# Build into the default cache (~/.cache/joltax) so future commands need no flags
+joltax build /path/to/taxonomy/
+
+# Or build into a custom directory (useful when keeping multiple databases, e.g., NCBI & GTDB)
+joltax build /path/to/gtdb/ -o ~/caches/gtdb_cache/
 
 # Inspect cache provenance, node count, top_rank, and available ranks
 joltax info --ranks
-joltax info --json
+joltax info -c ~/caches/gtdb_cache/ --json
 ```
 
 #### `joltax annotate`
@@ -256,6 +259,22 @@ joltax filter 9606 counts.tsv.gz --invert --allow-missing -o no_human.tsv.gz
 
 # Keep strict descendants only (excluding the ancestor TaxID itself)
 joltax filter 543 counts.tsv.gz --exclusive --allow-missing -o entero_children.tsv.gz
+```
+
+#### Piping & Chaining in the Shell
+Because `stdout` emits clean TSV (or bare TaxIDs) and logs go to `stderr`, `joltax` subcommands compose cleanly with each other and standard Unix tools:
+
+```bash
+# Remove human reads (9606), keep only cellular taxa (131567), and annotate into a gzipped TSV
+joltax filter 9606 counts.tsv.gz --invert --allow-missing \
+  | joltax filter 131567 - --allow-missing \
+  | joltax annotate - --allow-missing -o cellular_non_human.tsv.gz
+
+# Extract all genera in Enterobacteriaceae (543), annotate them, and preview the top 10 rows
+joltax clade 543 --rank genus | joltax annotate - | head -n 10
+
+# Annotate an ad-hoc TaxID stream directly from another tool
+cut -f1 kraken_report.tsv | joltax annotate - --no-header --allow-missing -o kraken_annotated.tsv
 ```
 
 #### `joltax completion` (Shell Tab-Completion)

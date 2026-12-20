@@ -79,18 +79,18 @@ dists = tree.get_distance_batch(ids1, ids2)
 JolTax ships with a zero-dependency `joltax` CLI (also runnable as `python -m joltax`) supporting `.tsv`, `.csv`, `.parquet`, `.gz`, and Unix stdin/stdout pipes:
 
 ```bash
-# Build a binary cache once and point JOLTAX_CACHE to it
-joltax build /path/to/taxonomy/ -o taxonomy_cache/
-export JOLTAX_CACHE=taxonomy_cache/
+# Build the default cache once (stored in ~/.cache/joltax; override with -o / -c / $JOLTAX_CACHE)
+joltax build /path/to/taxonomy/
 
 # Annotate a gzipped TSV table (prepends t_* columns by default)
 joltax annotate counts.tsv.gz --allow-missing -o annotated.tsv.gz
 
-# Filter a table to a clade (or --invert to remove host/viral hits)
-joltax filter 33154 counts.tsv.gz --allow-missing -o opisthokonta.tsv.gz
+# Pipe commands together: strip human hits (9606), then annotate into a gzipped TSV
+joltax filter 9606 counts.tsv.gz --invert --allow-missing \
+  | joltax annotate - --allow-missing -o non_human_annotated.tsv.gz
 
-# List or annotate all species in a clade
-joltax clade 543 --rank species --annotate
+# Pipe a clade directly into annotate and inspect the top rows
+joltax clade 543 --rank genus | joltax annotate - | head -n 10
 
 # Enable shell tab-completion (bash, zsh, or fish)
 joltax completion bash --install
